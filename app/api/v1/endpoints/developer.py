@@ -129,6 +129,7 @@ def get_status(user: User = Depends(get_current_user)):
         "test_api_public_key": test_pub,
         "has_keys": user.api_secret_key_hash is not None,
         "webhook_url": getattr(user, "webhook_url", None),
+        "webhook_secret": getattr(user, "webhook_secret", None),
         "webhook_secret_prefix": secret_prefix
     }
 
@@ -196,6 +197,28 @@ def revoke_keys(user: User = Depends(get_current_user), db: Session = Depends(ge
     }
 
 
+@router.get("/webhook/config", response_model=DeveloperStatusResponse)
+def get_webhook_config(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.developer_status != "approved" or not user.is_developer:
+        raise HTTPException(status_code=403, detail="Developer access has not been approved.")
+    if not getattr(user, "webhook_secret", None):
+        user.webhook_secret = f"whsec_{secrets.token_hex(24)}"
+        db.commit()
+        db.refresh(user)
+    secret_prefix = f"{user.webhook_secret[:10]}..." if getattr(user, "webhook_secret", None) else None
+    test_pub = user.api_public_key.replace("mele_pub_", "mele_test_pub_") if user.api_public_key else None
+    return {
+        "is_developer": user.is_developer,
+        "developer_status": user.developer_status,
+        "api_public_key": user.api_public_key,
+        "test_api_public_key": test_pub,
+        "has_keys": user.api_secret_key_hash is not None,
+        "webhook_url": getattr(user, "webhook_url", None),
+        "webhook_secret": getattr(user, "webhook_secret", None),
+        "webhook_secret_prefix": secret_prefix,
+    }
+
+
 @router.post("/webhook/config", response_model=DeveloperStatusResponse)
 def configure_webhook(payload: WebhookConfigRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if user.developer_status != "approved" or not user.is_developer:
@@ -216,6 +239,7 @@ def configure_webhook(payload: WebhookConfigRequest, user: User = Depends(get_cu
         "test_api_public_key": test_pub,
         "has_keys": user.api_secret_key_hash is not None,
         "webhook_url": user.webhook_url,
+        "webhook_secret": user.webhook_secret,
         "webhook_secret_prefix": secret_prefix
     }
 

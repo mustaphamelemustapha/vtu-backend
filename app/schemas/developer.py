@@ -13,6 +13,7 @@ class DeveloperStatusResponse(BaseModel):
     api_secret_key: Optional[str] = None
     test_api_secret_key: Optional[str] = None
     webhook_url: Optional[str] = None
+    webhook_secret: Optional[str] = None
     webhook_secret_prefix: Optional[str] = None
 
     class Config:

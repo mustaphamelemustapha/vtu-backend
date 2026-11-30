@@ -145,6 +145,17 @@ def test_developer_workflow(db: Session = next(get_db())):
     airtime_tx_rec = db.query(ServiceTransaction).filter(ServiceTransaction.user_id == test_user.id, ServiceTransaction.reference == f"DEV_{test_user.id}_{airtime_payload['reference']}").first()
     assert airtime_tx_rec is not None
 
+    # 11b. Test Webhook GET & POST configuration
+    wh_post = client.post("/api/v1/developer/webhook/config", json={"webhook_url": "https://example.com/hook"}, headers=headers)
+    assert wh_post.status_code == 200
+    wh_data = wh_post.json()
+    assert wh_data["webhook_url"] == "https://example.com/hook"
+    assert wh_data["webhook_secret"].startswith("whsec_")
+
+    wh_get = client.get("/api/v1/developer/webhook/config", headers=headers)
+    assert wh_get.status_code == 200
+    assert wh_get.json()["webhook_secret"] == wh_data["webhook_secret"]
+
     # 12. Clean up test records
     db.query(Transaction).filter(Transaction.user_id == test_user.id).delete()
     db.query(ServiceTransaction).filter(ServiceTransaction.user_id == test_user.id).delete()
