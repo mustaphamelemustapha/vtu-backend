@@ -210,6 +210,9 @@ class Settings(BaseSettings):
     termii_base_url: str = "https://v4.api.termii.com/"
     termii_sender_id: str = "N-Alert"
 
+    # Support Lookup API (e.g., AI voice customer support)
+    support_lookup_api_key: str = ""
+
     class Config:
         env_file = ".env"
         case_sensitive = False

@@ -1,4 +1,5 @@
 import hashlib
+import os
 import secrets
 import time
 import logging
@@ -11,6 +12,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.models import User, UserRole, Transaction, TransactionStatus, TransactionType, DataPlan, ApiLog
 from app.models.service_transaction import ServiceTransaction
@@ -24,7 +26,8 @@ from app.schemas.developer import (
     DeveloperPurchaseResponse,
     WebhookConfigRequest,
     DeveloperDataPlansResponse,
-    DeveloperDataStatusResponse
+    DeveloperDataStatusResponse,
+    SupportTransactionStatusResponse,
 )
 from app.services.wallet import get_or_create_wallet, debit_wallet, credit_wallet
 from app.services.pricing import get_price_for_user
@@ -49,6 +52,16 @@ def generate_key_pair() -> tuple[str, str, str]:
     sec_plain = f"mele_live_{secrets.token_hex(24)}"
     sec_hash = hashlib.sha256(sec_plain.encode("utf-8")).hexdigest()
     return pub, sec_plain, sec_hash
+
+
+def _build_developer_client_ref(user_id: int, raw_ref: str) -> str:
+    """Build a deterministic <=52-char internal reference so it and any suffix (_err_refund, _reversal, _pN) fit VARCHAR(64)."""
+    clean = raw_ref.strip()
+    candidate = f"DEV_{user_id}_{clean}"
+    if len(candidate) <= 52:
+        return candidate
+    digest = hashlib.sha256(f"{user_id}:{clean}".encode("utf-8")).hexdigest()[:40]
+    return f"DEV_{user_id}_{digest}"
 
 
 # --- Developer Auth Dependency ---
@@ -114,6 +127,31 @@ def get_developer_user(
     # Attach the dynamic test mode flag
     user.is_test_mode = is_test_mode
     return user
+
+
+def verify_support_lookup_key(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(security_bearer),
+) -> None:
+    """Authenticate internal/support-agent requests against SUPPORT_LOOKUP_API_KEY."""
+    from app.core.exceptions import DeveloperAPIException
+
+    expected_key = (os.getenv("SUPPORT_LOOKUP_API_KEY") or get_settings().support_lookup_api_key or "").strip()
+    if not expected_key:
+        raise DeveloperAPIException("Support lookup authentication is not configured.", 401)
+
+    token = request.headers.get("X-API-Key")
+    if not token and request.headers.get("Authorization"):
+        auth_val = request.headers.get("Authorization").strip()
+        parts = auth_val.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() in {"bearer", "token"}:
+            token = parts[1]
+    if not token and credentials:
+        token = credentials.credentials
+
+    provided_key = (token or "").strip()
+    if not provided_key or not secrets.compare_digest(provided_key.encode("utf-8"), expected_key.encode("utf-8")):
+        raise DeveloperAPIException("Invalid or missing support API key.", 401)
 
 
 # --- Developer Management Endpoints (User Panel) ---
@@ -316,7 +354,7 @@ def get_data_purchase_status(ref: str, user: User = Depends(get_developer_user),
     if not ref:
         raise DeveloperAPIException("Missing required 'ref' query parameter.", 400)
         
-    internal_ref = f"DEV_{user.id}_{ref}"
+    internal_ref = _build_developer_client_ref(user.id, ref)
         
     # Scope: only see own client transactions
     tx = db.query(Transaction).filter(Transaction.user_id == user.id, Transaction.reference == internal_ref).first()
@@ -375,6 +413,117 @@ def get_data_purchase_status(ref: str, user: User = Depends(get_developer_user),
     }
 
 
+@router.get("/support/transaction/status", response_model=SupportTransactionStatusResponse)
+@router.get("/support/transaction/status/", response_model=SupportTransactionStatusResponse)
+def get_support_transaction_status(
+    ref: Optional[str] = None,
+    _: None = Depends(verify_support_lookup_key),
+    db: Session = Depends(get_db),
+):
+    from app.core.exceptions import DeveloperAPIException
+
+    clean_ref = (ref or "").strip()
+    if not clean_ref:
+        raise DeveloperAPIException("Missing required 'ref' query parameter.", 400)
+
+    # 1. Search primary Transaction table (data, wallet/portal orders) by reference or external_reference
+    tx = (
+        db.query(Transaction)
+        .filter((Transaction.reference == clean_ref) | (Transaction.external_reference == clean_ref))
+        .first()
+    )
+    if tx:
+        status_map = {
+            TransactionStatus.SUCCESS: "delivered",
+            TransactionStatus.PENDING: "pending",
+            TransactionStatus.REFUNDED: "refunded",
+            TransactionStatus.FAILED: "failed",
+        }
+        status_str = status_map.get(tx.status, "failed")
+
+        plan_label = tx.data_plan_code
+        if tx.data_plan_code:
+            plan_obj = db.query(DataPlan).filter(DataPlan.plan_code == tx.data_plan_code).first()
+            if plan_obj and plan_obj.plan_name:
+                plan_label = plan_obj.plan_name
+
+        recipient = tx.recipient_phone or "recipient"
+        if status_str == "delivered":
+            summary = f"Data plan ({plan_label or 'data'}) delivered to {recipient} successfully."
+        elif status_str == "pending":
+            summary = f"Data purchase ({plan_label or 'data'}) for {recipient} is currently pending."
+        elif status_str == "refunded":
+            summary = f"Data purchase ({plan_label or 'data'}) for {recipient} failed and was refunded."
+        else:
+            reason = f" Reason: {tx.failure_reason}" if tx.failure_reason else ""
+            summary = f"Data purchase ({plan_label or 'data'}) for {recipient} failed.{reason}"
+
+        return {
+            "status": True,
+            "message": "Transaction found",
+            "data": {
+                "reference": tx.reference,
+                "status": status_str,
+                "network": tx.network,
+                "mobile_number": tx.recipient_phone,
+                "plan": plan_label,
+                "amount_charged": float(tx.amount),
+                "message": summary,
+            },
+        }
+
+    # 2. Search ServiceTransaction table (airtime, cable, electricity, exam) by reference or external_reference
+    tx_service = (
+        db.query(ServiceTransaction)
+        .filter(
+            (ServiceTransaction.reference == clean_ref)
+            | (ServiceTransaction.external_reference == clean_ref)
+        )
+        .first()
+    )
+    if tx_service:
+        raw_status = (tx_service.status or "").strip().lower()
+        if raw_status == TransactionStatus.SUCCESS.value:
+            status_str = "delivered"
+        elif raw_status == TransactionStatus.PENDING.value:
+            status_str = "pending"
+        elif raw_status == TransactionStatus.REFUNDED.value:
+            status_str = "refunded"
+        else:
+            status_str = "failed"
+
+        meta = tx_service.meta if isinstance(tx_service.meta, dict) else {}
+        plan_label = meta.get("plan_name") or tx_service.product_code or tx_service.tx_type
+        service_label = (tx_service.tx_type or "service").capitalize()
+        customer = tx_service.customer or "customer"
+
+        if status_str == "delivered":
+            summary = f"{service_label} purchase of ₦{tx_service.amount} delivered to {customer} successfully."
+        elif status_str == "pending":
+            summary = f"{service_label} purchase of ₦{tx_service.amount} for {customer} is currently pending."
+        elif status_str == "refunded":
+            summary = f"{service_label} purchase of ₦{tx_service.amount} for {customer} failed and was refunded."
+        else:
+            reason = f" Reason: {tx_service.failure_reason}" if tx_service.failure_reason else ""
+            summary = f"{service_label} purchase of ₦{tx_service.amount} for {customer} failed.{reason}"
+
+        return {
+            "status": True,
+            "message": "Transaction found",
+            "data": {
+                "reference": tx_service.reference,
+                "status": status_str,
+                "network": tx_service.provider,
+                "mobile_number": tx_service.customer,
+                "plan": plan_label,
+                "amount_charged": float(tx_service.amount),
+                "message": summary,
+            },
+        }
+
+    raise DeveloperAPIException("Transaction not found", 404)
+
+
 @router.get("/wallet/balance", response_model=DeveloperWalletBalanceResponse)
 def get_balance(user: User = Depends(get_developer_user), db: Session = Depends(get_db)):
     is_test = getattr(user, "is_test_mode", False)
@@ -424,7 +573,7 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
     from app.core.exceptions import DeveloperAPIException
 
     # 1. Idempotency Check
-    client_ref = f"DEV_{user.id}_{payload.reference.strip()}"
+    client_ref = _build_developer_client_ref(user.id, payload.reference)
     existing = db.query(Transaction).filter(Transaction.user_id == user.id, Transaction.reference == client_ref).first()
     if existing:
         return {
@@ -517,6 +666,8 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
         }
 
     wallet = get_or_create_wallet(db, user.id)
+    if wallet.is_locked:
+        raise DeveloperAPIException("Wallet is locked.", 423)
     if wallet.balance < price:
         raise DeveloperAPIException("Insufficient wallet balance.", 400)
 
@@ -547,7 +698,7 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
         db.rollback()
         logger.error(f"Failed to save pending developer transaction {client_ref}: {tx_err}")
         try:
-            credit_wallet(db, wallet, price, f"{client_ref}_err_refund", "Refund: failed to initialize developer order")
+            credit_wallet(db, wallet, charge_amount, f"{client_ref}_err_refund", "Refund: failed to initialize developer order")
         except Exception:
             db.rollback()
         raise DeveloperAPIException("Failed to initialize purchase transaction.", 500)
@@ -847,7 +998,7 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
 @limiter.limit("30/minute")
 def developer_buy_airtime(request: Request, payload: DeveloperAirtimePurchaseRequest, user: User = Depends(get_developer_user), db: Session = Depends(get_db)):
     from app.core.exceptions import DeveloperAPIException
-    client_ref = f"DEV_{user.id}_{payload.reference.strip()}"
+    client_ref = _build_developer_client_ref(user.id, payload.reference)
     existing = db.query(ServiceTransaction).filter(ServiceTransaction.user_id == user.id, ServiceTransaction.reference == client_ref).first()
     if existing:
         return {
@@ -920,6 +1071,8 @@ def developer_buy_airtime(request: Request, payload: DeveloperAirtimePurchaseReq
         }
 
     wallet = get_or_create_wallet(db, user.id)
+    if wallet.is_locked:
+        raise DeveloperAPIException("Wallet is locked.", 423)
     if wallet.balance < charge_amount:
         raise DeveloperAPIException("Insufficient wallet balance.", 400)
 
@@ -954,7 +1107,7 @@ def developer_buy_airtime(request: Request, payload: DeveloperAirtimePurchaseReq
         db.rollback()
         logger.error(f"Failed to save pending developer transaction {client_ref}: {tx_err}")
         try:
-            credit_wallet(db, wallet, price, f"{client_ref}_err_refund", "Refund: failed to initialize developer order")
+            credit_wallet(db, wallet, charge_amount, f"{client_ref}_err_refund", "Refund: failed to initialize developer order")
         except Exception:
             db.rollback()
         raise DeveloperAPIException("Failed to initialize purchase transaction.", 500)

@@ -244,3 +244,19 @@ class DeveloperPurchaseResponse(BaseModel):
     status: bool
     message: str
     data: DeveloperPurchaseData
+
+
+class SupportTransactionStatusData(BaseModel):
+    reference: str
+    status: str
+    network: Optional[str] = None
+    mobile_number: Optional[str] = None
+    plan: Optional[str] = None
+    amount_charged: float
+    message: str
+
+
+class SupportTransactionStatusResponse(BaseModel):
+    status: bool
+    message: str
+    data: SupportTransactionStatusData
