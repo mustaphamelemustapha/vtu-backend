@@ -2,6 +2,7 @@ from datetime import date, datetime, time, timezone, timedelta
 from typing import Optional, Any, Dict
 from decimal import Decimal
 import json
+import secrets
 import time
 import logging
 from pydantic import BaseModel
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, select, union_all, String, cast, inspect, case, desc, and_
 from app.core.database import get_db
 from app.core.config import get_settings
+from app.core.security import hash_password
 from app.dependencies import require_admin
 from app.services.monitoring import check_provider_balances, check_provider_balances_detailed
 from app.models import User, UserRole, Wallet, WalletLedger, Transaction, ServiceTransaction, TransactionStatus, TransactionType, PricingRule, PricingRole, MarginType, ApiLog, DataPlan, TransactionDispute, DisputeStatus, AdminAuditLog, ServiceToggle, Referral, UserPricingOverride
@@ -2101,12 +2103,22 @@ def reset_user_pin(user_id: int, admin=Depends(require_admin), db: Session = Dep
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.role == UserRole.ADMIN and user.id != admin.id:
+        raise HTTPException(status_code=403, detail="Cannot reset PIN for another admin account")
     user.pin_hash = None
     user.pin_set_at = None
     user.pin_failed_attempts = 0
     user.pin_locked_until = None
     user.pin_reset_token_hash = None
     user.pin_reset_token_expires_at = None
+    db.add(
+        AdminAuditLog(
+            admin_email=admin.email,
+            action="user_reset_pin",
+            target=str(user_id),
+            details={"email": user.email},
+        )
+    )
     db.commit()
     return {"status": "success", "message": f"Transaction PIN cleared for {user.email}"}
 
@@ -2116,13 +2128,72 @@ def set_user_pin(user_id: int, payload: dict = Body(...), admin=Depends(require_
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.role == UserRole.ADMIN and user.id != admin.id:
+        raise HTTPException(status_code=403, detail="Cannot set PIN for another admin account")
     pin = "".join(ch for ch in str(payload.get("pin") or "") if ch.isdigit())
     if len(pin) != 4:
         raise HTTPException(status_code=400, detail="PIN must be exactly 4 digits")
     from app.services.transaction_pin import set_pin
     set_pin(user, pin)
+    db.add(
+        AdminAuditLog(
+            admin_email=admin.email,
+            action="user_set_pin",
+            target=str(user_id),
+            details={"email": user.email},
+        )
+    )
     db.commit()
     return {"status": "success", "message": f"Transaction PIN updated for {user.email}"}
+
+
+@router.post("/users/{user_id}/reset-password")
+@router.post("/users/{user_id}/set-password")
+def reset_user_password(
+    user_id: int,
+    payload: Optional[dict] = Body(default=None),
+    admin=Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.role == UserRole.ADMIN and user.id != admin.id:
+        raise HTTPException(status_code=403, detail="Cannot reset password for another admin account")
+
+    body = payload or {}
+    raw_password = str(body.get("new_password") or body.get("password") or "").strip()
+    generated = False
+    if not raw_password:
+        # Generate a 12-character temporary password using unambiguous URL-safe characters
+        raw_password = secrets.token_urlsafe(9)
+        generated = True
+    else:
+        if len(raw_password) < 6:
+            raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+        if len(raw_password.encode("utf-8")) > 72:
+            raise HTTPException(status_code=400, detail="Password too long (max 72 bytes)")
+
+    user.hashed_password = hash_password(raw_password)
+    user.reset_token = None
+    user.reset_token_expires_at = None
+    db.add(
+        AdminAuditLog(
+            admin_email=admin.email,
+            action="user_reset_password",
+            target=str(user_id),
+            details={"email": user.email, "generated": generated},
+        )
+    )
+    db.commit()
+
+    resp = {
+        "status": "success",
+        "message": f"Password updated for {user.email}",
+    }
+    if generated:
+        resp["temporary_password"] = raw_password
+    return resp
 
 
 @router.delete("/users/{user_id:int}")
