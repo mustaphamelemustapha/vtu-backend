@@ -28,8 +28,14 @@ class MZDataProvider:
         finally:
             if db is None:
                 _db.close()
-        if self.base_url and not self.base_url.endswith("/api/v1"):
-            self.base_url = f"{self.base_url}/api/v1"
+        if self.base_url:
+            base = self.base_url.rstrip("/")
+            for suffix in ("/developer/data/purchase", "/developer"):
+                if base.endswith(suffix):
+                    base = base[: -len(suffix)].rstrip("/")
+            if not base.endswith("/api/v1"):
+                base = f"{base}/api/v1"
+            self.base_url = base
         self.timeout = 25.0
 
     def _get_headers(self):
