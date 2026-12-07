@@ -28,6 +28,8 @@ class MZDataProvider:
         finally:
             if db is None:
                 _db.close()
+        if self.base_url and not self.base_url.endswith("/api/v1"):
+            self.base_url = f"{self.base_url}/api/v1"
         self.timeout = 25.0
 
     def _get_headers(self):
@@ -78,9 +80,12 @@ class MZDataProvider:
             if res_data is None:
                 return {"status": "failed", "message": f"Non-JSON response (Status {response.status_code}): {response.text[:200]}"}
             return res_data
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            logger.warning(f"MZData transport/timeout error: {type(e).__name__}: {e}")
+            return {"status": "pending", "message": f"MZData transport timeout/error: {type(e).__name__}: {e}"}
         except Exception as e:
             logger.error(f"MZData purchase_data error: {e}")
-            return {"status": "failed", "message": str(e)}
+            return {"status": "failed", "message": str(e) or type(e).__name__}
 
     def purchase_network_data(self, network_id: int, phone: str, plan_id: str, client_request_id: str) -> Dict[str, Any]:
         res = self.purchase_data(network_id=network_id, plan_id=plan_id, phone=phone, reference=client_request_id)
