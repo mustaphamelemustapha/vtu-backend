@@ -202,5 +202,23 @@ def test_support_transaction_lookup(monkeypatch):
         )
         assert res.status_code == 404
         assert res.json() == {"status": False, "message": "Transaction not found"}
+
+        # 10. Customer lookup by email -> 200 with has_pin and recent transactions
+        res = client.get(
+            "/api/v1/developer/support/customer-lookup?identifier=customer@meledata.ng",
+            headers={"X-API-Key": support_key},
+        )
+        assert res.status_code == 200
+        cdata = res.json()["data"]
+        assert cdata["user"]["email"] == "customer@meledata.ng"
+        assert cdata["user"]["has_pin"] is False
+        assert len(cdata["recent_transactions"]) == 3
+
+        # 11. Customer lookup unknown -> 404
+        res = client.get(
+            "/api/v1/developer/support/customer-lookup?identifier=nobody@meledata.ng",
+            headers={"X-API-Key": support_key},
+        )
+        assert res.status_code == 404
     finally:
         app.dependency_overrides.clear()

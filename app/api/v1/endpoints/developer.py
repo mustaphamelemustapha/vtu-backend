@@ -524,6 +524,101 @@ def get_support_transaction_status(
     raise DeveloperAPIException("Transaction not found", 404)
 
 
+@router.get("/support/customer-lookup")
+@router.get("/support/customer-lookup/")
+def support_customer_lookup(
+    identifier: Optional[str] = None,
+    _: None = Depends(verify_support_lookup_key),
+    db: Session = Depends(get_db),
+):
+    from app.core.exceptions import DeveloperAPIException
+
+    raw = (identifier or "").strip()
+    if not raw:
+        raise DeveloperAPIException("Missing required 'identifier' query parameter (phone or email).", 400)
+
+    user = None
+    if "@" in raw:
+        user = db.query(User).filter(func.lower(User.email) == raw.lower()).first()
+    else:
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        candidates = {raw}
+        if digits:
+            candidates.add(digits)
+            if digits.startswith("234") and len(digits) == 13:
+                candidates.add("0" + digits[3:])
+                candidates.add("+" + digits)
+            elif digits.startswith("0") and len(digits) == 11:
+                candidates.add("234" + digits[1:])
+                candidates.add("+234" + digits[1:])
+        user = db.query(User).filter(User.phone_number.in_(list(candidates))).first()
+
+    if not user:
+        raise DeveloperAPIException("Customer not found", 404)
+
+    now_utc = datetime.now(timezone.utc)
+    locked_until = getattr(user, "pin_locked_until", None)
+    if locked_until and locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=timezone.utc)
+    pin_locked = bool(locked_until and locked_until > now_utc)
+
+    recent_items = []
+    txs = (
+        db.query(Transaction)
+        .filter(Transaction.user_id == user.id)
+        .order_by(Transaction.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    for tx in txs:
+        recent_items.append({
+            "reference": tx.reference,
+            "tx_type": tx.tx_type.value if hasattr(tx.tx_type, "value") else str(tx.tx_type),
+            "status": tx.status.value if hasattr(tx.status, "value") else str(tx.status),
+            "network": tx.network,
+            "recipient": tx.recipient_phone,
+            "amount": float(tx.amount),
+            "created_at": tx.created_at.isoformat() if tx.created_at else None,
+        })
+
+    stxs = (
+        db.query(ServiceTransaction)
+        .filter(ServiceTransaction.user_id == user.id)
+        .order_by(ServiceTransaction.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    for stx in stxs:
+        recent_items.append({
+            "reference": stx.reference,
+            "tx_type": stx.tx_type,
+            "status": stx.status,
+            "network": stx.provider,
+            "recipient": stx.customer,
+            "amount": float(stx.amount),
+            "created_at": stx.created_at.isoformat() if stx.created_at else None,
+        })
+
+    recent_items.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+
+    return {
+        "status": True,
+        "message": "Customer found",
+        "data": {
+            "user": {
+                "full_name": user.full_name,
+                "email": user.email,
+                "phone_number": user.phone_number,
+                "has_pin": bool(getattr(user, "pin_hash", None)),
+                "pin_locked": pin_locked,
+                "is_developer": bool(getattr(user, "is_developer", False)),
+                "developer_status": getattr(user, "developer_status", "none"),
+            },
+            "recent_transactions": recent_items[:5],
+        },
+    }
+
+
 @router.get("/wallet/balance", response_model=DeveloperWalletBalanceResponse)
 def get_balance(user: User = Depends(get_developer_user), db: Session = Depends(get_db)):
     is_test = getattr(user, "is_test_mode", False)
