@@ -136,7 +136,7 @@ def reconcile_pending_data_once(limit: int = 50) -> dict[str, int]:
 
     try:
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=max(10, settings.pending_reconcile_min_age_seconds))
-        rows = (
+        query = (
             db.query(Transaction)
             .filter(
                 Transaction.tx_type == TransactionType.DATA,
@@ -145,15 +145,72 @@ def reconcile_pending_data_once(limit: int = 50) -> dict[str, int]:
             )
             .order_by(Transaction.created_at.asc())
             .limit(max(1, limit))
-            .all()
         )
+        if db.bind is not None and db.bind.dialect.name != "sqlite":
+            query = query.with_for_update(skip_locked=True)
+        rows = query.all()
 
-        client = AmigoClient()
+        amigo_client = None
+        mzdata_client = None
         for tx in rows:
             if not _should_attempt_recheck(tx):
                 continue
 
             processed += 1
+            tx_provider = _normalize_text(tx.provider) or "amigo"
+
+            if tx_provider == "mzdata":
+                try:
+                    if mzdata_client is None:
+                        from app.providers.mzdata_provider import MZDataProvider
+                        mzdata_client = MZDataProvider(db=db)
+                    mz_res = mzdata_client.check_transaction_status(tx.reference)
+                    mz_status = _normalize_text(mz_res.get("status"))
+                    if mz_status == "success":
+                        tx.status = TransactionStatus.SUCCESS
+                        tx.failure_reason = None
+                        if mz_res.get("provider_reference"):
+                            tx.external_reference = str(mz_res["provider_reference"])
+                        db.commit()
+                        logger.info("Reconciled pending MZData tx %s -> SUCCESS", tx.reference)
+                        try:
+                            from app.services.referrals import trigger_referral_data_activity
+                            trigger_referral_data_activity(db, tx)
+                            db.commit()
+                        except Exception as ref_exc:
+                            logger.error("Failed to trigger referral activity for reconciled tx %s: %s", tx.reference, ref_exc)
+                        dispatch_developer_webhook(tx, tx.user)
+                        moved_success += 1
+                    elif mz_status == "failed":
+                        _finalize_refund(db, tx, str(mz_res.get("error") or "MZData reported failure"))
+                        moved_refunded += 1
+                        db.commit()
+                    else:
+                        age = _tx_age_seconds(tx)
+                        if age >= max(30, int(settings.pending_reconcile_auto_success_seconds)):
+                            _finalize_refund(
+                                db,
+                                tx,
+                                "Pending MZData reconciliation timeout reached without confirmation",
+                            )
+                            moved_refunded += 1
+                        else:
+                            stayed_pending += 1
+                            db.commit()
+                except Exception as exc:
+                    stayed_pending += 1
+                    db.commit()
+                    logger.warning("Pending MZData reconcile exception for %s: %s", tx.reference, exc)
+                continue
+
+            if tx_provider != "amigo":
+                # Do NOT route non-Amigo orders (e.g. smeplug, autosync, boltnet, telecom_abode) to Amigo.
+                stayed_pending += 1
+                continue
+
+            if amigo_client is None:
+                amigo_client = AmigoClient()
+            client = amigo_client
             plan = db.query(DataPlan).filter(DataPlan.plan_code == tx.data_plan_code).first()
             network = str(tx.network or (plan.network if plan else "")).strip()
             recipient_phone = str(tx.recipient_phone or "").strip()

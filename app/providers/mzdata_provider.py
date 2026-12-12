@@ -154,3 +154,48 @@ class MZDataProvider:
             "provider_reference": provider_reference,
             "error": message or f"Purchase failed: {json.dumps(res)}"
         }
+
+    def check_transaction_status(self, reference: str) -> Dict[str, Any]:
+        """Query MZData's developer transaction status endpoint without re-purchasing."""
+        url = f"{self.base_url}/developer/transaction/status"
+        try:
+            response = _MZDATA_CLIENT.get(
+                url,
+                params={"ref": str(reference)},
+                headers=self._get_headers(),
+            )
+            if response.status_code == 404:
+                return {
+                    "status": "failed",
+                    "provider_reference": "",
+                    "error": "Transaction not found on MZData",
+                }
+            res = self._json_or_none(response)
+            if not isinstance(res, dict):
+                return {
+                    "status": "pending",
+                    "provider_reference": "",
+                    "error": f"Non-JSON status response ({response.status_code})",
+                }
+            if res.get("status") is True:
+                data_obj = res.get("data") or {}
+                inner = str(data_obj.get("status") or "").strip().lower()
+                prov_ref = str(data_obj.get("reference") or reference)
+                if inner in ("success", "successful", "delivered"):
+                    return {"status": "success", "provider_reference": prov_ref, "error": ""}
+                if inner in ("failed", "refunded", "cancelled", "canceled"):
+                    return {
+                        "status": "failed",
+                        "provider_reference": prov_ref,
+                        "error": str(data_obj.get("message") or res.get("message") or "MZData reported failure"),
+                    }
+            return {
+                "status": "pending",
+                "provider_reference": "",
+                "error": str(res.get("message") or "Still pending on MZData"),
+            }
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            return {"status": "pending", "provider_reference": "", "error": f"MZData status check timeout: {type(e).__name__}"}
+        except Exception as e:
+            logger.warning("MZData check_transaction_status error for %s: %s", reference, e)
+            return {"status": "pending", "provider_reference": "", "error": str(e)}
