@@ -32,6 +32,7 @@ from app.schemas.developer import (
 from app.services.wallet import get_or_create_wallet, debit_wallet, credit_wallet
 from app.services.pricing import get_price_for_user
 from app.services.fraud import enforce_purchase_limits
+from app.services.circuit_breaker import record_provider_outcome, select_provider_with_circuit_breaker
 
 # Providers/Clients
 from app.providers.smeplug_provider import SMEPlugProvider
@@ -793,7 +794,7 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
         db.rollback()
         logger.error(f"Failed to save pending developer transaction {client_ref}: {tx_err}")
         try:
-            credit_wallet(db, wallet, charge_amount, f"{client_ref}_err_refund", "Refund: failed to initialize developer order")
+            credit_wallet(db, wallet, price, f"{client_ref}_err_refund", "Refund: failed to initialize developer order")
         except Exception:
             db.rollback()
         raise DeveloperAPIException("Failed to initialize purchase transaction.", 500)
@@ -933,17 +934,34 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
         except Exception as exc:
             logger.error("Developer purchase provider call exception: %s", exc)
             p_res = {"status": "pending", "error": str(exc)}
+        record_provider_outcome(p_name, p_res)
         return p_res
 
     provider_res = {"status": "pending", "error": "Provider routing failed"}
-    transaction_provider = plan_provider
     partial_refund_amount = Decimal("0")
     start_time = time.time()
 
+    active_provider, active_plan_id, bypassed_primary = select_provider_with_circuit_breaker(
+        plan_provider, plan_provider_plan_id, plan_fallback_provider, plan_fallback_provider_plan_id
+    )
+    transaction_provider = active_provider
+    if bypassed_primary:
+        from app.core.database import SessionLocal
+        _db_cb = SessionLocal()
+        try:
+            _tx_cb = _db_cb.query(Transaction).get(tx_id)
+            if _tx_cb:
+                _tx_cb.provider = active_provider
+                _db_cb.commit()
+        except Exception as _cb_err:
+            logger.warning("Failed to record developer circuit-breaker provider in DB: %s", _cb_err)
+        finally:
+            _db_cb.close()
+
     is_multi_dispatch = bool(plan_dispatch_count > 1)
     if not is_multi_dispatch:
-        provider_res = _execute_provider(plan_provider, plan_provider_plan_id, client_ref)
-        if provider_res.get("status") == "failed" and plan_fallback_provider:
+        provider_res = _execute_provider(active_provider, active_plan_id, client_ref)
+        if not bypassed_primary and provider_res.get("status") == "failed" and plan_fallback_provider:
             logger.warning(f"Developer primary provider {plan_provider} failed; falling back to {plan_fallback_provider}")
             from app.core.database import SessionLocal
             _db_fb = SessionLocal()
@@ -964,14 +982,14 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
             "Executing Developer Multi-Dispatch (%d parts) for %s (ref=%s) to %s",
             plan_dispatch_count, plan_name, client_ref, phone
         )
-        sub_plan_id = plan_dispatch_plan_id or plan_provider_plan_id
+        sub_plan_id = active_plan_id if bypassed_primary else (plan_dispatch_plan_id or plan_provider_plan_id)
         dispatch_results = []
         for idx in range(plan_dispatch_count):
             if idx > 0:
                 time.sleep(1.5)
             part_ref = f"{client_ref}_p{idx+1}"
-            sub_res = _execute_provider(plan_provider, sub_plan_id, part_ref)
-            if sub_res.get("status") == "failed" and plan_fallback_provider:
+            sub_res = _execute_provider(active_provider, sub_plan_id, part_ref)
+            if not bypassed_primary and sub_res.get("status") == "failed" and plan_fallback_provider:
                 fallback_sub_id = plan_fallback_provider_plan_id or sub_plan_id
                 from app.core.database import SessionLocal
                 _db_fb = SessionLocal()
@@ -1202,7 +1220,7 @@ def developer_buy_airtime(request: Request, payload: DeveloperAirtimePurchaseReq
         db.rollback()
         logger.error(f"Failed to save pending developer transaction {client_ref}: {tx_err}")
         try:
-            credit_wallet(db, wallet, charge_amount, f"{client_ref}_err_refund", "Refund: failed to initialize developer order")
+            credit_wallet(db, wallet, price, f"{client_ref}_err_refund", "Refund: failed to initialize developer order")
         except Exception:
             db.rollback()
         raise DeveloperAPIException("Failed to initialize purchase transaction.", 500)

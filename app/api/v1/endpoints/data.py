@@ -30,6 +30,7 @@ from app.providers.autosync_provider import AutosyncProvider
 from app.providers.mzdata_provider import MZDataProvider
 from app.providers.boltnet_provider import BoltnetProvider
 from app.models.integration import IntegrationProvider
+from app.services.circuit_breaker import record_provider_outcome, select_provider_with_circuit_breaker
 
 def get_amigo_client(db: Optional[Session] = None) -> AmigoClient:
     if db is None:
@@ -787,18 +788,35 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
             else:
                 p_res = {"status": "failed", "error": str(exc)}
                 
+        record_provider_outcome(tx_provider or p_name, p_res)
         return p_res, tx_provider
 
     is_multi_dispatch = bool(plan_dispatch_count > 1)
     partial_refund_amount = Decimal("0")
     success_parts_count = 0
 
+    active_provider, active_plan_id, bypassed_primary = select_provider_with_circuit_breaker(
+        plan_provider, plan_provider_plan_id, plan_fallback_provider, plan_fallback_provider_plan_id
+    )
+    if bypassed_primary:
+        from app.core.database import SessionLocal
+        _db_cb = SessionLocal()
+        try:
+            _tx_cb = _db_cb.query(Transaction).get(tx_id)
+            if _tx_cb:
+                _tx_cb.provider = active_provider
+                _db_cb.commit()
+        except Exception as _cb_err:
+            logger.warning("Failed to record circuit-breaker provider in DB: %s", _cb_err)
+        finally:
+            _db_cb.close()
+
     if not is_multi_dispatch:
         # 1. Standard Single Dispatch
-        provider_res, transaction_provider = _execute_provider(plan_provider, plan_provider_plan_id, reference)
+        provider_res, transaction_provider = _execute_provider(active_provider, active_plan_id, reference)
         
-        # Fallback Routing
-        if provider_res.get("status") == "failed" and plan_fallback_provider:
+        # Fallback Routing (only if primary was not already bypassed by circuit breaker)
+        if not bypassed_primary and provider_res.get("status") == "failed" and plan_fallback_provider:
             logger.warning(f"Primary provider {plan_provider} failed for {reference} ({provider_res.get('error')}). Routing to fallback: {plan_fallback_provider}")
             from app.core.database import SessionLocal
             _db_fb = SessionLocal()
@@ -820,7 +838,7 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
             "Executing Multi-Dispatch (%d parts) for %s (ref=%s) to %s",
             plan_dispatch_count, plan_plan_name, reference, phone
         )
-        sub_plan_id = plan_dispatch_plan_id or plan_provider_plan_id
+        sub_plan_id = active_plan_id if bypassed_primary else (plan_dispatch_plan_id or plan_provider_plan_id)
         dispatch_results = []
         providers_used = []
         
@@ -828,10 +846,10 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
             if idx > 0:
                 time.sleep(1.5)  # Buffer to prevent duplicate rejection by provider
             part_ref = f"{reference}_p{idx+1}"
-            sub_res, sub_prov = _execute_provider(plan_provider, sub_plan_id, part_ref)
+            sub_res, sub_prov = _execute_provider(active_provider, sub_plan_id, part_ref)
             
             # Sub-part fallback routing
-            if sub_res.get("status") == "failed" and plan_fallback_provider:
+            if not bypassed_primary and sub_res.get("status") == "failed" and plan_fallback_provider:
                 fallback_sub_id = plan_fallback_provider_plan_id or sub_plan_id
                 logger.warning(
                     "Multi-dispatch part %d/%d failed with %s; falling back to %s",
