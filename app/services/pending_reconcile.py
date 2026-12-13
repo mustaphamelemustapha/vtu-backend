@@ -152,6 +152,42 @@ def reconcile_pending_data_once(limit: int = 50) -> dict[str, int]:
 
         amigo_client = None
         mzdata_client = None
+        smeplug_client = None
+        autosync_client = None
+
+        def _apply_status_check(tx: Transaction, label: str, res: dict) -> str:
+            st = _normalize_text(res.get("status"))
+            if st == "success":
+                tx.status = TransactionStatus.SUCCESS
+                tx.failure_reason = None
+                if res.get("provider_reference"):
+                    tx.external_reference = str(res["provider_reference"])
+                db.commit()
+                logger.info("Reconciled pending %s tx %s -> SUCCESS", label, tx.reference)
+                try:
+                    from app.services.referrals import trigger_referral_data_activity
+                    trigger_referral_data_activity(db, tx)
+                    db.commit()
+                except Exception as ref_exc:
+                    logger.error("Failed to trigger referral activity for reconciled tx %s: %s", tx.reference, ref_exc)
+                dispatch_developer_webhook(tx, tx.user)
+                return "success"
+            if st == "failed":
+                _finalize_refund(db, tx, str(res.get("error") or f"{label} reported failure"))
+                db.commit()
+                return "refunded"
+            age = _tx_age_seconds(tx)
+            if age >= max(30, int(settings.pending_reconcile_auto_success_seconds)):
+                _finalize_refund(
+                    db,
+                    tx,
+                    f"Pending {label} reconciliation timeout reached without confirmation",
+                )
+                db.commit()
+                return "refunded"
+            db.commit()
+            return "pending"
+
         for tx in rows:
             if not _should_attempt_recheck(tx):
                 continue
@@ -159,52 +195,42 @@ def reconcile_pending_data_once(limit: int = 50) -> dict[str, int]:
             processed += 1
             tx_provider = _normalize_text(tx.provider) or "amigo"
 
-            if tx_provider == "mzdata":
+            if tx_provider in {"mzdata", "smeplug", "autosync"}:
                 try:
-                    if mzdata_client is None:
-                        from app.providers.mzdata_provider import MZDataProvider
-                        mzdata_client = MZDataProvider(db=db)
-                    mz_res = mzdata_client.check_transaction_status(tx.reference)
-                    mz_status = _normalize_text(mz_res.get("status"))
-                    if mz_status == "success":
-                        tx.status = TransactionStatus.SUCCESS
-                        tx.failure_reason = None
-                        if mz_res.get("provider_reference"):
-                            tx.external_reference = str(mz_res["provider_reference"])
-                        db.commit()
-                        logger.info("Reconciled pending MZData tx %s -> SUCCESS", tx.reference)
-                        try:
-                            from app.services.referrals import trigger_referral_data_activity
-                            trigger_referral_data_activity(db, tx)
-                            db.commit()
-                        except Exception as ref_exc:
-                            logger.error("Failed to trigger referral activity for reconciled tx %s: %s", tx.reference, ref_exc)
-                        dispatch_developer_webhook(tx, tx.user)
-                        moved_success += 1
-                    elif mz_status == "failed":
-                        _finalize_refund(db, tx, str(mz_res.get("error") or "MZData reported failure"))
-                        moved_refunded += 1
-                        db.commit()
+                    if tx_provider == "mzdata":
+                        if mzdata_client is None:
+                            from app.providers.mzdata_provider import MZDataProvider
+                            mzdata_client = MZDataProvider(db=db)
+                        res = mzdata_client.check_transaction_status(tx.reference)
+                        label = "MZData"
+                    elif tx_provider == "smeplug":
+                        if smeplug_client is None:
+                            from app.providers.smeplug_provider import SMEPlugProvider
+                            smeplug_client = SMEPlugProvider(db=db)
+                        res = smeplug_client.query_transaction(tx.reference)
+                        label = "SMEPlug"
                     else:
-                        age = _tx_age_seconds(tx)
-                        if age >= max(30, int(settings.pending_reconcile_auto_success_seconds)):
-                            _finalize_refund(
-                                db,
-                                tx,
-                                "Pending MZData reconciliation timeout reached without confirmation",
-                            )
-                            moved_refunded += 1
-                        else:
-                            stayed_pending += 1
-                            db.commit()
+                        if autosync_client is None:
+                            from app.providers.autosync_provider import AutosyncProvider
+                            autosync_client = AutosyncProvider(db=db)
+                        res = autosync_client.query_transaction(tx.reference)
+                        label = "Autosync"
+
+                    outcome = _apply_status_check(tx, label, res)
+                    if outcome == "success":
+                        moved_success += 1
+                    elif outcome == "refunded":
+                        moved_refunded += 1
+                    else:
+                        stayed_pending += 1
                 except Exception as exc:
                     stayed_pending += 1
                     db.commit()
-                    logger.warning("Pending MZData reconcile exception for %s: %s", tx.reference, exc)
+                    logger.warning("Pending %s reconcile exception for %s: %s", tx_provider, tx.reference, exc)
                 continue
 
             if tx_provider != "amigo":
-                # Do NOT route non-Amigo orders (e.g. smeplug, autosync, boltnet, telecom_abode) to Amigo.
+                # Do NOT route non-Amigo orders (e.g. boltnet, telecom_abode) to Amigo.
                 stayed_pending += 1
                 continue
 
@@ -315,6 +341,7 @@ def reconcile_pending_data_once(limit: int = 50) -> dict[str, int]:
     return {
         "processed": processed,
         "success": moved_success,
+        "refunded": moved_refunded,
         "stayed": stayed_pending,
         "pending": stayed_pending,
     }

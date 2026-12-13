@@ -1422,3 +1422,137 @@ async def aspfiy_webhook(request: Request, raw_body: bytes = Depends(get_raw_bod
     dispatch_developer_webhook(tx, user)
 
     return {"status": "success", "message": "wallet funded successfully"}
+
+
+@router.post("/telecom_abode")
+@router.post("/telecom_abode/")
+@router.post("/telecom_abode/webhook")
+@router.post("/telecom_abode/webhook/")
+@router.post("/telecomabode")
+@router.post("/telecomabode/")
+@router.post("/telecomabode/webhook")
+@router.post("/telecomabode/webhook/")
+def telecom_abode_webhook(request: Request, raw_body: bytes = Depends(get_raw_body), db: Session = Depends(get_db)):
+    """Telecom Abode webhook handler for Data and Service (bills/airtime) orders."""
+    try:
+        payload = json.loads(raw_body)
+    except json.JSONDecodeError:
+        return {"status": "error", "message": "invalid json"}
+
+    logger.info("Telecom Abode Webhook received: %s", payload)
+    data_obj = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+
+    request_id = (
+        payload.get("request-id")
+        or payload.get("request_id")
+        or payload.get("reference")
+        or payload.get("ref")
+        or data_obj.get("request-id")
+        or data_obj.get("request_id")
+        or data_obj.get("reference")
+    )
+    ident = payload.get("ident") or payload.get("id") or payload.get("transaction_id") or data_obj.get("id")
+    status_str = str(
+        payload.get("Status") or payload.get("status") or data_obj.get("status") or ""
+    ).strip().lower()
+
+    if not request_id:
+        logger.warning("Telecom Abode Webhook missing request-id/reference")
+        return {"status": "error", "message": "missing reference"}
+
+    request_id = str(request_id).strip()
+    transaction = db.query(Transaction).filter(Transaction.reference == request_id).first()
+    if transaction:
+        if transaction.status in {TransactionStatus.SUCCESS, TransactionStatus.REFUNDED}:
+            return {"status": "ok", "message": "already processed"}
+        if transaction.provider and transaction.provider.lower() not in {"telecom_abode", "telecomabode"}:
+            return {"status": "ok", "message": "handled by another provider"}
+
+        if status_str in {"successful", "success", "delivered", "completed"}:
+            transaction.status = TransactionStatus.SUCCESS
+            transaction.failure_reason = None
+            if ident:
+                transaction.external_reference = str(ident)
+            db.commit()
+            try:
+                from app.services.referrals import trigger_referral_data_activity
+                trigger_referral_data_activity(db, transaction)
+                db.commit()
+            except Exception as ref_exc:
+                logger.error("Failed to trigger referral activity in telecom_abode webhook: %s", ref_exc)
+            dispatch_developer_webhook(transaction, transaction.user)
+            return {"status": "ok", "message": "marked success"}
+
+        if status_str in {"failed", "fail", "error", "reversed", "declined", "refunded"}:
+            plan = db.query(DataPlan).filter(DataPlan.plan_code == transaction.data_plan_code).first() if transaction.data_plan_code else None
+            has_fallback = bool(plan and plan.fallback_provider and str(plan.fallback_provider).strip().lower() not in {"", "none"})
+            age_sec = _tx_age_seconds(transaction)
+            if has_fallback or age_sec < 45:
+                if ident:
+                    transaction.external_reference = str(ident)
+                db.commit()
+                return {"status": "ok", "message": "fallback/grace window active"}
+
+            transaction.status = TransactionStatus.FAILED
+            transaction.failure_reason = str(payload.get("message") or "Telecom Abode reported failure")[:255]
+            if ident:
+                transaction.external_reference = str(ident)
+            wallet = get_or_create_wallet(db, transaction.user_id)
+            credit_wallet(
+                db,
+                wallet,
+                Decimal(transaction.amount),
+                transaction.reference,
+                f"Refund for failed Telecom Abode purchase (Ref: {request_id})",
+            )
+            transaction.status = TransactionStatus.REFUNDED
+            db.commit()
+            dispatch_developer_webhook(transaction, transaction.user)
+            if transaction.user and transaction.user.fcm_token:
+                try:
+                    PushNotificationService.send_push_notification(
+                        token=transaction.user.fcm_token,
+                        title="Order Refunded",
+                        body=f"Your data order ({request_id}) failed and ₦{transaction.amount} has been refunded.",
+                    )
+                except Exception:
+                    pass
+            return {"status": "ok", "message": "refunded"}
+
+        return {"status": "ok", "message": "pending"}
+
+    # Fallback: check ServiceTransaction (airtime, electricity, cable, exam)
+    stx = db.query(ServiceTransaction).filter(ServiceTransaction.reference == request_id).first()
+    if not stx:
+        logger.warning("Telecom Abode Webhook: Transaction not found for ref %s", request_id)
+        return {"status": "error", "message": "transaction not found"}
+
+    if stx.status in {TransactionStatus.SUCCESS.value, TransactionStatus.REFUNDED.value}:
+        return {"status": "ok", "message": "already processed"}
+
+    if status_str in {"successful", "success", "delivered", "completed"}:
+        stx.status = TransactionStatus.SUCCESS.value
+        stx.failure_reason = None
+        if ident:
+            stx.external_reference = str(ident)
+        db.commit()
+        return {"status": "ok", "message": "service marked success"}
+
+    if status_str in {"failed", "fail", "error", "reversed", "declined", "refunded"}:
+        stx.status = TransactionStatus.FAILED.value
+        stx.failure_reason = str(payload.get("message") or "Telecom Abode reported failure")[:255]
+        if ident:
+            stx.external_reference = str(ident)
+        wallet = get_or_create_wallet(db, stx.user_id)
+        credit_wallet(
+            db,
+            wallet,
+            Decimal(stx.amount),
+            stx.reference,
+            f"Refund for failed Telecom Abode {stx.tx_type} purchase (Ref: {request_id})",
+        )
+        stx.status = TransactionStatus.REFUNDED.value
+        db.commit()
+        return {"status": "ok", "message": "service refunded"}
+
+    return {"status": "ok", "message": "pending"}
