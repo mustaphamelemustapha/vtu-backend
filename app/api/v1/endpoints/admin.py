@@ -3646,3 +3646,9 @@ def delete_user_pricing_override(
     db.commit()
     _invalidate_plans_cache()
     return {"status": "ok", "message": "Pricing override deleted."}
+
+
+@router.get("/ops/ledger-audit")
+def admin_ledger_audit(notify: bool = False, admin=Depends(require_admin), db: Session = Depends(get_db)):
+    from app.services.ledger_audit import run_ledger_audit
+    return run_ledger_audit(db, notify_telegram=notify)

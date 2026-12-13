@@ -33,6 +33,7 @@ if project_root not in sys.path:
 
 from app.core.database import SessionLocal
 from app.services.reports import generate_daily_report
+from app.services.ledger_audit import run_ledger_audit
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -42,7 +43,8 @@ def main():
     db = SessionLocal()
     try:
         results = generate_daily_report(db)
-        logger.info(f"Cron job finished. Results: {results}")
+        audit = run_ledger_audit(db, notify_telegram=True)
+        logger.info(f"Cron job finished. Results: {results} | Ledger audit: {audit}")
     except Exception as e:
         logger.error(f"Error during daily report cron job: {e}")
     finally:

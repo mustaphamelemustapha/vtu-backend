@@ -474,8 +474,9 @@ def _cooldown_due(db: Session, key: str, interval_seconds: int) -> bool:
 
 
 def run_periodic_ops_checks() -> None:
-    """Run stuck-order checks (5m) and provider balance checks (15m) with DB-backed cooldowns."""
+    """Run stuck-order checks (5m), balance checks (15m), and daily ledger audit (24h) with DB cooldowns."""
     from app.core.database import SessionLocal
+    from app.services.ledger_audit import run_ledger_audit
 
     db = SessionLocal()
     try:
@@ -483,6 +484,8 @@ def run_periodic_ops_checks() -> None:
             check_stuck_pending_orders(db)
         if _cooldown_due(db, "ops_balance_check_last_ts", 900):
             check_provider_balances(db)
+        if _cooldown_due(db, "ops_ledger_audit_last_ts", 86400):
+            run_ledger_audit(db, notify_telegram=True)
     except Exception as exc:
         logger.warning("Periodic ops check failed: %s", exc)
     finally:
