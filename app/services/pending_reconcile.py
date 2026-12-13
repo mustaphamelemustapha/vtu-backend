@@ -432,6 +432,8 @@ def _reconcile_loop() -> None:
             stats_bills = reconcile_pending_bills_once(limit=settings.pending_reconcile_batch_size)
             if stats_bills["processed"] > 0:
                 logger.info("Pending bills reconcile stats: %s", stats_bills)
+            from app.services.monitoring import run_periodic_ops_checks
+            run_periodic_ops_checks()
         except Exception as exc:
             logger.warning("Pending reconciliation loop failed: %s", exc)
         _stop_event.wait(timeout=max(20, settings.pending_reconcile_interval_seconds))

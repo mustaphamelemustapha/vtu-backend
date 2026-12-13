@@ -213,6 +213,12 @@ class Settings(BaseSettings):
     # Support Lookup API (e.g., AI voice customer support)
     support_lookup_api_key: str = ""
 
+    # Ops Alerts (Telegram Bot)
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    stuck_order_alert_threshold: int = 5
+    stuck_order_alert_age_seconds: int = 300
+
     class Config:
         env_file = ".env"
         case_sensitive = False

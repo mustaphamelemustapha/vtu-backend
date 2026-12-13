@@ -6,6 +6,7 @@ import time
 from typing import Optional
 
 from app.core.config import get_settings
+from app.services.alerts import send_telegram_alert
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -137,6 +138,9 @@ def record_provider_outcome(
                     "Circuit breaker OPENED for provider '%s' for %ds after %d consecutive failures",
                     name, cooldown_seconds, count,
                 )
+                send_telegram_alert(
+                    f"Circuit Breaker OPENED for {name.upper()} ({cooldown_seconds}s) after {count} consecutive failures. Routing to fallback."
+                )
             return
         except Exception:
             pass
@@ -149,6 +153,9 @@ def record_provider_outcome(
             logger.warning(
                 "Circuit breaker OPENED for provider '%s' for %ds after %d consecutive failures",
                 name, cooldown_seconds, count,
+            )
+            send_telegram_alert(
+                f"Circuit Breaker OPENED for {name.upper()} ({cooldown_seconds}s) after {count} consecutive failures. Routing to fallback."
             )
         else:
             _failures[name] = count

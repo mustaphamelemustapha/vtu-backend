@@ -7,6 +7,7 @@ from app.models.system_setting import SystemSetting
 from app.models.integration import IntegrationProvider
 from app.services.push_notification import PushNotificationService
 from app.services.email import send_admin_low_balance_email
+from app.services.alerts import send_telegram_alert
 
 try:
     from app.services.amigo import AmigoClient
@@ -382,3 +383,107 @@ def _alert_admins(db: Session, provider_name: str, balance: float, alert_type: s
                 logger.info(f"Sent low balance email to admin {admin.email} for {provider_name}")
             except Exception as e:
                 logger.error(f"Failed to send email to admin {admin.email}: {e}")
+
+    send_telegram_alert(f"{title}\n{body}")
+
+
+def check_stuck_pending_orders(db: Session) -> dict[str, int | bool]:
+    """Alert admins via Telegram/Push when too many orders are stuck in PENDING."""
+    from datetime import datetime, timedelta, timezone
+    from app.core.config import get_settings
+    from app.models import ServiceTransaction, Transaction, TransactionStatus
+
+    cfg = get_settings()
+    age_seconds = max(60, int(getattr(cfg, "stuck_order_alert_age_seconds", 300) or 300))
+    threshold = max(1, int(getattr(cfg, "stuck_order_alert_threshold", 5) or 5))
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
+
+    stuck_data = (
+        db.query(Transaction)
+        .filter(Transaction.status == TransactionStatus.PENDING, Transaction.created_at <= cutoff)
+        .count()
+    )
+    stuck_bills = (
+        db.query(ServiceTransaction)
+        .filter(ServiceTransaction.status == TransactionStatus.PENDING.value, ServiceTransaction.created_at <= cutoff)
+        .count()
+    )
+    total_stuck = int(stuck_data + stuck_bills)
+    alerted = False
+
+    if total_stuck >= threshold:
+        cooldown_key = "ops_stuck_pending_alert_ts"
+        now_ts = time.time()
+        setting = db.query(SystemSetting).filter(SystemSetting.key == cooldown_key).first()
+        can_alert = True
+        if setting:
+            try:
+                if (now_ts - float(setting.value)) < 1800:  # 30-min cooldown
+                    can_alert = False
+            except (TypeError, ValueError):
+                pass
+        if can_alert:
+            if setting:
+                setting.value = str(now_ts)
+            else:
+                db.add(SystemSetting(key=cooldown_key, value=str(now_ts)))
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+
+            msg = (
+                f"Stuck Pending Orders Alert: {total_stuck} orders stuck > {age_seconds // 60}m "
+                f"(data={stuck_data}, bills={stuck_bills})."
+            )
+            send_telegram_alert(msg)
+            admins = db.query(User).filter(User.role == UserRole.ADMIN).all()
+            for admin in admins:
+                if admin.fcm_token:
+                    try:
+                        PushNotificationService.send_to_token(
+                            token=admin.fcm_token,
+                            title="Stuck Pending Orders Alert",
+                            body=msg,
+                            data={"type": "stuck_orders_alert", "count": str(total_stuck)},
+                        )
+                    except Exception:
+                        pass
+            alerted = True
+
+    return {"stuck_data": stuck_data, "stuck_bills": stuck_bills, "total_stuck": total_stuck, "alerted": alerted}
+
+
+def _cooldown_due(db: Session, key: str, interval_seconds: int) -> bool:
+    now_ts = time.time()
+    setting = db.query(SystemSetting).filter(SystemSetting.key == key).first()
+    if setting:
+        try:
+            if (now_ts - float(setting.value)) < interval_seconds:
+                return False
+        except (TypeError, ValueError):
+            pass
+        setting.value = str(now_ts)
+    else:
+        db.add(SystemSetting(key=key, value=str(now_ts)))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+    return True
+
+
+def run_periodic_ops_checks() -> None:
+    """Run stuck-order checks (5m) and provider balance checks (15m) with DB-backed cooldowns."""
+    from app.core.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        if _cooldown_due(db, "ops_stuck_check_last_ts", 300):
+            check_stuck_pending_orders(db)
+        if _cooldown_due(db, "ops_balance_check_last_ts", 900):
+            check_provider_balances(db)
+    except Exception as exc:
+        logger.warning("Periodic ops check failed: %s", exc)
+    finally:
+        db.close()
