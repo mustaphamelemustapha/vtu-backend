@@ -1235,9 +1235,13 @@ def developer_buy_airtime(request: Request, payload: DeveloperAirtimePurchaseReq
     # 3. Route to Provider
     start_time = time.time()
     provider_res = {"status": "pending", "error": "Provider confirmation pending"}
+    provider_used = "unknown"
+    provider_meta = None
     try:
         provider = get_bills_provider("airtime")
+        provider_used = getattr(provider, "name", None) or type(provider).__name__
         result = provider.purchase_airtime(payload.network.strip().lower(), payload.phone_number.strip(), float(base_amount))
+        provider_meta = getattr(result, "meta", None)
         
         if result.success:
             provider_res = {"status": "success", "provider_reference": result.external_reference}
@@ -1261,9 +1265,19 @@ def developer_buy_airtime(request: Request, payload: DeveloperAirtimePurchaseReq
         final_status = provider_res.get("status", "pending")
         tx.status = TransactionStatus.SUCCESS.value if final_status == "success" else (TransactionStatus.FAILED.value if final_status == "failed" else TransactionStatus.PENDING.value)
         tx.external_reference = provider_res.get("provider_reference")
+        try:
+            existing_raw = json.loads(tx.provider_raw_response) if tx.provider_raw_response else {}
+            if not isinstance(existing_raw, dict):
+                existing_raw = {"raw": existing_raw}
+            existing_raw["provider_used"] = provider_used
+            if provider_meta is not None:
+                existing_raw["provider_meta"] = provider_meta
+            tx.provider_raw_response = json.dumps(existing_raw, default=str)
+        except Exception:
+            pass
 
         if final_status == "failed":
-            tx.failure_reason = str(provider_res.get("error"))[:255]
+            tx.failure_reason = f"[{provider_used}] {provider_res.get('error')}"[:255]
             credit_wallet(db2, wallet, charge_amount, client_ref, "API Refund: Airtime purchase failed")
             tx.status = TransactionStatus.REFUNDED.value
         db2.commit()
