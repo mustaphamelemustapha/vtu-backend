@@ -1045,8 +1045,35 @@ async def aspfiy_webhook(request: Request, raw_body: bytes = Depends(get_raw_bod
     headers_dict = dict(request.headers)
     logger.info("Aspfiy webhook incoming headers: %s", headers_dict)
 
-    # 1. Early Tenant Guard: Reject if request is scoped to MELE DATA
+    # 1. Early Tenant Guard: MELE DATA no longer uses Aspfiy; forward to MZData for existing MZData virtual accounts
     if is_meledata_tenant(request):
+        mzdata_target = os.environ.get("FORWARD_ASPIFY_TO_MZDATA_URL", "https://api.mzdata.org/api/v1/webhooks/aspfiy").strip()
+        if mzdata_target and not request.headers.get("x-forwarded-from-meledata"):
+            logger.info("Aspfiy webhook on MELE DATA host (%s): forwarding to MZData %s", request.headers.get("host"), mzdata_target)
+            try:
+                import httpx
+                from fastapi.responses import Response
+                fwd_headers = {
+                    k: v for k, v in headers_dict.items()
+                    if k.lower() not in (
+                        "host", "content-length", "transfer-encoding",
+                        "x-forwarded-host", "x-original-host",
+                        "x-app-brand", "x-brand", "x-app",
+                    )
+                }
+                fwd_headers["x-forwarded-from-meledata"] = "1"
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    fwd_resp = await client.post(
+                        mzdata_target,
+                        content=raw_body,
+                        headers=fwd_headers,
+                        params=dict(request.query_params),
+                    )
+                logger.info("Aspfiy webhook forwarded to MZData, response status: %s", fwd_resp.status_code)
+                return Response(content=fwd_resp.content, status_code=fwd_resp.status_code, media_type="application/json")
+            except Exception as fwd_err:
+                logger.error("Failed to forward Aspfiy webhook to MZData %s: %s", mzdata_target, fwd_err)
+                return {"status": "forward_failed", "message": str(fwd_err)}
         logger.info("Aspfiy webhook: Decommissioned for MELE DATA tenant (host=%s)", request.headers.get("host"))
         return {"status": "decommissioned", "message": "Aspfiy integration is decommissioned for MELE DATA"}
 
