@@ -20,7 +20,7 @@ BRAND_CONFIGS: Dict[str, Dict[str, Any]] = {
         "short_name": "Mele Data",
         "domain": "meledata.ng",
         "url": "https://meledata.ng",
-        "support_email": "mmtechglobe@gmail.com",
+        "support_email": "support@meledata.ng",
         "support_phone": "+234 814 111 4647",
         "primary_color": "#0B4FD2",
         "accent_color": "#00C6FF",
@@ -168,7 +168,7 @@ def _get_base_email_template(
 ) -> str:
     brand_name = brand_meta.get("name", "MELE DATA")
     primary_color = brand_meta.get("primary_color", "#0B4FD2")
-    support_email = brand_meta.get("support_email", "mmtechglobe@gmail.com")
+    support_email = brand_meta.get("support_email", "support@meledata.ng")
 
     btn_html = ""
     if action_url and action_text:
