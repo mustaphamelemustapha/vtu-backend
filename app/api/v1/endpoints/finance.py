@@ -4,7 +4,7 @@ from typing import Any, List, Optional
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func, or_, text, cast, String, inspect
+from sqlalchemy import func, or_, text, cast, String, inspect, and_
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -96,11 +96,21 @@ def get_finance_overview(
         cast(Transaction.tx_type, String).in_(["DATA", "data"])
     )
     
+    is_not_sandbox_tx = and_(
+        func.lower(func.coalesce(Transaction.provider, "")) != "sandbox",
+        func.lower(func.coalesce(Transaction.provider_plan_id, "")) != "sandbox_test",
+    )
+    is_not_sandbox_st = and_(
+        ~func.lower(func.coalesce(ServiceTransaction.provider, "")).startswith("sandbox"),
+        ~func.lower(func.coalesce(ServiceTransaction.external_reference, "")).startswith("sandbox"),
+    )
+
     revenue_amount = (
         db.query(func.sum(Transaction.amount))
         .filter(
             is_success_tx,
-            is_not_wallet_tx
+            is_not_wallet_tx,
+            is_not_sandbox_tx,
         )
         .scalar()
         or 0
@@ -114,7 +124,8 @@ def get_finance_overview(
                 or_(
                     ServiceTransaction.status == TransactionStatus.SUCCESS.value,
                     cast(ServiceTransaction.status, String).in_(["SUCCESS", "success", "delivered", "successful"])
-                )
+                ),
+                is_not_sandbox_st,
             )
             .scalar()
             or 0

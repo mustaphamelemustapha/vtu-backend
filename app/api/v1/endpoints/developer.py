@@ -1155,7 +1155,8 @@ def developer_buy_airtime(request: Request, payload: DeveloperAirtimePurchaseReq
             tx_type=TransactionType.AIRTIME.value,
             amount=charge_amount,
             status=TransactionStatus.FAILED.value if simulated_failed else TransactionStatus.SUCCESS.value,
-            provider=payload.network.strip().lower(),
+            provider=f"sandbox:{payload.network.strip().lower()}",
+            external_reference=f"SANDBOX_{client_ref}",
             customer=phone_clean,
             failure_reason="Carrier network timeout (Simulated)" if simulated_failed else None,
             meta={

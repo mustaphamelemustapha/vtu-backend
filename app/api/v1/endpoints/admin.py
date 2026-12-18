@@ -255,10 +255,20 @@ def _compute_analytics(admin, db: Session):
         cast(Transaction.tx_type, String).in_(["DATA", "data"])
     )
 
+    is_not_sandbox_tx = and_(
+        func.lower(func.coalesce(Transaction.provider, "")) != "sandbox",
+        func.lower(func.coalesce(Transaction.provider_plan_id, "")) != "sandbox_test",
+    )
+    is_not_sandbox_st = and_(
+        ~func.lower(func.coalesce(ServiceTransaction.provider, "")).startswith("sandbox"),
+        ~func.lower(func.coalesce(ServiceTransaction.external_reference, "")).startswith("sandbox"),
+    )
+
     try:
         total_revenue = db.query(func.sum(Transaction.amount)).filter(
             is_success_tx,
-            is_not_wallet_tx
+            is_not_wallet_tx,
+            is_not_sandbox_tx,
         ).scalar() or 0
     except Exception as exc:
         logger.warning(f"Error computing total_revenue: {exc}")
@@ -277,7 +287,8 @@ def _compute_analytics(admin, db: Session):
             )
             .filter(
                 is_success_tx,
-                is_not_wallet_tx
+                is_not_wallet_tx,
+                is_not_sandbox_tx,
             )
             .scalar()
             or 0
@@ -291,7 +302,8 @@ def _compute_analytics(admin, db: Session):
             db.query(func.sum(Transaction.amount))
             .filter(
                 is_success_tx,
-                is_data_tx
+                is_data_tx,
+                is_not_sandbox_tx,
             )
             .scalar()
             or 0
@@ -313,7 +325,8 @@ def _compute_analytics(admin, db: Session):
             )
             .filter(
                 is_success_tx,
-                is_data_tx
+                is_data_tx,
+                is_not_sandbox_tx,
             )
             .scalar()
             or 0
@@ -341,7 +354,8 @@ def _compute_analytics(admin, db: Session):
         today_successful_tx = db.query(func.count(Transaction.id)).filter(
             is_success_tx,
             Transaction.created_at >= day_start_utc,
-            is_not_wallet_tx
+            is_not_wallet_tx,
+            is_not_sandbox_tx,
         ).scalar() or 0
         today_failed_tx = db.query(func.count(Transaction.id)).filter(
             or_(
@@ -349,7 +363,8 @@ def _compute_analytics(admin, db: Session):
                 cast(Transaction.status, String).in_(["FAILED", "failed", "REFUNDED", "refunded"])
             ),
             Transaction.created_at >= day_start_utc,
-            is_not_wallet_tx
+            is_not_wallet_tx,
+            is_not_sandbox_tx,
         ).scalar() or 0
         today_pending_tx = db.query(func.count(Transaction.id)).filter(
             or_(
@@ -357,7 +372,8 @@ def _compute_analytics(admin, db: Session):
                 cast(Transaction.status, String).in_(["PENDING", "pending", "processing"])
             ),
             Transaction.created_at >= day_start_utc,
-            is_not_wallet_tx
+            is_not_wallet_tx,
+            is_not_sandbox_tx,
         ).scalar() or 0
     except Exception as exc:
         logger.warning(f"Error computing today tx counts: {exc}")
@@ -367,15 +383,18 @@ def _compute_analytics(admin, db: Session):
         if inspect(db.bind).has_table("service_transactions"):
             today_successful_st = db.query(func.count(ServiceTransaction.id)).filter(
                 ServiceTransaction.status == TransactionStatus.SUCCESS.value,
-                ServiceTransaction.created_at >= day_start_utc
+                ServiceTransaction.created_at >= day_start_utc,
+                is_not_sandbox_st,
             ).scalar() or 0
             today_failed_st = db.query(func.count(ServiceTransaction.id)).filter(
                 ServiceTransaction.status.in_([TransactionStatus.FAILED.value, TransactionStatus.REFUNDED.value]),
-                ServiceTransaction.created_at >= day_start_utc
+                ServiceTransaction.created_at >= day_start_utc,
+                is_not_sandbox_st,
             ).scalar() or 0
             today_pending_st = db.query(func.count(ServiceTransaction.id)).filter(
                 ServiceTransaction.status == TransactionStatus.PENDING.value,
-                ServiceTransaction.created_at >= day_start_utc
+                ServiceTransaction.created_at >= day_start_utc,
+                is_not_sandbox_st,
             ).scalar() or 0
             
             today_successful_tx += today_successful_st
@@ -473,12 +492,17 @@ def _compute_analytics(admin, db: Session):
         if inspect(db.bind).has_table("service_transactions"):
             rows = (
                 db.query(ServiceTransaction)
-                .filter(ServiceTransaction.status == TransactionStatus.SUCCESS.value)
+                .filter(
+                    ServiceTransaction.status == TransactionStatus.SUCCESS.value,
+                    is_not_sandbox_st,
+                )
                 .all()
             )
             for tx in rows:
-                amt = float(tx.amount or 0)
                 meta = tx.meta or {}
+                if isinstance(meta, dict) and meta.get("simulated") is True:
+                    continue
+                amt = float(tx.amount or 0)
                 base = meta.get("base_amount")
                 try:
                     base_num = float(base) if base is not None else amt
@@ -492,10 +516,13 @@ def _compute_analytics(admin, db: Session):
                 .filter(
                     ServiceTransaction.status == TransactionStatus.SUCCESS.value,
                     ServiceTransaction.created_at >= months_starts[0],
+                    is_not_sandbox_st,
                 )
                 .all()
             )
             for created_at, amount, meta in service_period_rows:
+                if isinstance(meta, dict) and meta.get("simulated") is True:
+                    continue
                 revenue_num = float(amount or 0)
                 base = (meta or {}).get("base_amount") if isinstance(meta, dict) else None
                 try:
@@ -552,10 +579,14 @@ def _compute_analytics(admin, db: Session):
     try:
         total_tx_count = db.query(func.count(Transaction.id)).filter(
             is_success_tx,
-            is_not_wallet_tx
+            is_not_wallet_tx,
+            is_not_sandbox_tx,
         ).scalar() or 0
         if inspect(db.bind).has_table("service_transactions"):
-            total_st_count = db.query(func.count(ServiceTransaction.id)).filter(ServiceTransaction.status == TransactionStatus.SUCCESS.value).scalar() or 0
+            total_st_count = db.query(func.count(ServiceTransaction.id)).filter(
+                ServiceTransaction.status == TransactionStatus.SUCCESS.value,
+                is_not_sandbox_st,
+            ).scalar() or 0
             total_tx_count += total_st_count
     except Exception as tx_cnt_exc:
         logger.warning(f"Error computing total_tx_count: {tx_cnt_exc}")
@@ -730,6 +761,10 @@ def _query_all_transactions(
         query = (
             db.query(Transaction, User.email.label("user_email"))
             .join(User, Transaction.user_id == User.id)
+            .filter(
+                func.lower(func.coalesce(Transaction.provider, "")) != "sandbox",
+                func.lower(func.coalesce(Transaction.provider_plan_id, "")) != "sandbox_test",
+            )
         )
         if q:
             needle = f"%{q.strip()}%"
@@ -797,6 +832,10 @@ def _query_all_transactions(
             Transaction.failure_reason.label("failure_reason"),
         )
         .select_from(Transaction)
+        .filter(
+            func.lower(func.coalesce(Transaction.provider, "")) != "sandbox",
+            func.lower(func.coalesce(Transaction.provider_plan_id, "")) != "sandbox_test",
+        )
     )
     has_services = False
     try:
@@ -820,6 +859,10 @@ def _query_all_transactions(
                 ServiceTransaction.failure_reason.label("failure_reason"),
             )
             .select_from(ServiceTransaction)
+            .filter(
+                ~func.lower(func.coalesce(ServiceTransaction.provider, "")).startswith("sandbox"),
+                ~func.lower(func.coalesce(ServiceTransaction.external_reference, "")).startswith("sandbox"),
+            )
         )
         combined = union_all(base_sel, extra_sel).subquery("all_tx")
     else:
