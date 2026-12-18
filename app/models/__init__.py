@@ -19,6 +19,7 @@ from app.models.financial_ledger import FinancialLedger, FinancialCategory, Entr
 from app.models.promo import PromoCode, UserPromo
 from app.models.integration import IntegrationProvider, PaymentGateway, ProviderType
 from app.models.user_pricing_override import UserPricingOverride
+from app.models.brand_feature_config import BrandFeatureConfig
 
 __all__ = [
     "User",

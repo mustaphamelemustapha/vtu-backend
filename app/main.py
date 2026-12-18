@@ -271,6 +271,7 @@ def ensure_tables():
         _ensure_system_settings_columns()
         _ensure_default_integrations()
         _ensure_financial_ledger_table()
+        _ensure_brand_feature_configs_table()
         _ensure_user_brand_column()
         _ensure_broadcast_announcement_brand_column()
         _ensure_userrole_enum()
@@ -317,6 +318,7 @@ def ensure_tables():
     _ensure_system_settings_columns()
     _ensure_default_integrations()
     _ensure_financial_ledger_table()
+    _ensure_brand_feature_configs_table()
     _ensure_user_brand_column()
     _ensure_broadcast_announcement_brand_column()
     _ensure_userrole_enum()
@@ -1077,6 +1079,16 @@ def _ensure_default_integrations() -> None:
         logging.getLogger(__name__).warning("Could not ensure default integrations: %s", exc)
     finally:
         db.close()
+
+
+def _ensure_brand_feature_configs_table() -> None:
+    try:
+        from app.models.brand_feature_config import BrandFeatureConfig
+        inspector = inspect(engine)
+        if not inspector.has_table("brand_feature_configs"):
+            BrandFeatureConfig.__table__.create(bind=engine, checkfirst=True)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Could not ensure brand_feature_configs table: %s", exc)
 
 
 def _ensure_financial_ledger_table() -> None:
