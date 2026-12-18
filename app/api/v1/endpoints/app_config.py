@@ -26,7 +26,7 @@ DEFAULT_BRAND_FEATURES: Dict[str, bool] = {
     "enable_app_lock": True,
 }
 
-KNOWN_BRAND_KEYS = ["meledata", "mzdata", "kullomadata"]
+KNOWN_BRAND_KEYS = ["meledata", "mzdata", "kullomadata", "yaskudata"]
 
 
 def _normalize_brand_key(raw: Optional[str]) -> str:
