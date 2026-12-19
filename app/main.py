@@ -900,6 +900,14 @@ def _ensure_system_settings_columns() -> None:
             statements.append("ALTER TABLE system_settings_config ADD COLUMN app_store_url VARCHAR(255) DEFAULT 'https://apps.apple.com/app/meledata'")
         if "release_notes" not in cols:
             statements.append("ALTER TABLE system_settings_config ADD COLUMN release_notes TEXT")
+        if "support_email" not in cols:
+            statements.append("ALTER TABLE system_settings_config ADD COLUMN support_email VARCHAR(120)")
+        if "whatsapp_channel_url" not in cols:
+            statements.append("ALTER TABLE system_settings_config ADD COLUMN whatsapp_channel_url VARCHAR(255)")
+        if "instagram_url" not in cols:
+            statements.append("ALTER TABLE system_settings_config ADD COLUMN instagram_url VARCHAR(255)")
+        if "tiktok_url" not in cols:
+            statements.append("ALTER TABLE system_settings_config ADD COLUMN tiktok_url VARCHAR(255)")
 
         if not statements:
             return

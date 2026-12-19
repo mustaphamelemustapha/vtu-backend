@@ -21,6 +21,10 @@ class SystemSettingsUpdate(BaseModel):
     app_name: Optional[str] = None
     support_phone: Optional[str] = None
     support_whatsapp: Optional[str] = None
+    support_email: Optional[str] = None
+    whatsapp_channel_url: Optional[str] = None
+    instagram_url: Optional[str] = None
+    tiktok_url: Optional[str] = None
     announcement_banner: Optional[str] = None
     maintenance_mode: Optional[bool] = None
     maintenance_message: Optional[str] = None

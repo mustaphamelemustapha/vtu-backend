@@ -478,6 +478,10 @@ def app_config(request: Request, db: Session = Depends(get_db)):
         "announcement_banner": getattr(cfg, "announcement_banner", None),
         "support_phone": getattr(cfg, "support_phone", None) or default_phone,
         "support_whatsapp": getattr(cfg, "support_whatsapp", None) or default_whatsapp,
+        "support_email": getattr(cfg, "support_email", None) or "",
+        "whatsapp_channel_url": getattr(cfg, "whatsapp_channel_url", None) or "",
+        "instagram_url": getattr(cfg, "instagram_url", None) or "",
+        "tiktok_url": getattr(cfg, "tiktok_url", None) or "",
     }
 
 
