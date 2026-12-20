@@ -24,6 +24,7 @@ DEFAULT_BRAND_FEATURES: Dict[str, bool] = {
     "enable_promos": True,
     "enable_agent_dashboard": True,
     "enable_app_lock": True,
+    "enable_opay_fund": True,
 }
 
 KNOWN_BRAND_KEYS = ["meledata", "mzdata", "kullomadata", "yaskudata"]
