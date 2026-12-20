@@ -1239,13 +1239,18 @@ def fund_wallet(request: Request, payload: FundWalletRequest, user: User = Depen
     db.commit()
 
     callback_url = payload.callback_url or request.headers.get("origin") or str(request.base_url)
+    channels = [
+        ("bank" if c.lower() == "opay" else c)
+        for c in (payload.channels or [])
+        if c and c.strip()
+    ] or None
     try:
         paystack_response = create_paystack_checkout(
             email=user.email,
             amount_kobo=int(payload.amount * 100),
             reference=reference,
             callback_url=callback_url,
-            channels=payload.channels,
+            channels=channels,
         )
         return paystack_response
     except Exception as exc:
