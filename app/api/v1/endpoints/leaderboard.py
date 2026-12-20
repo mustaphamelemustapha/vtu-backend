@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 import datetime
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc, text, String
+from sqlalchemy import func, desc, text, String, and_
 
 from app.core.database import get_db
 from app.dependencies import get_current_user
@@ -21,6 +21,10 @@ def get_leaderboard(
 
     # Get top 10 users based on total successful transaction amount for the current month
     valid_tx_types = ['data', 'airtime', 'cable', 'electricity', 'exam']
+    is_not_sandbox_tx = and_(
+        ~func.lower(func.coalesce(Transaction.provider, "")).startswith("sandbox"),
+        func.lower(func.coalesce(Transaction.provider_plan_id, "")) != "sandbox_test",
+    )
     top_users_query = (
         db.query(
             User.id,
@@ -34,6 +38,7 @@ def get_leaderboard(
         .filter(Transaction.created_at >= start_of_month)
         .filter(func.lower(Transaction.tx_type.cast(String)).in_(valid_tx_types))
         .filter(func.lower(User.role.cast(String)) != "admin")
+        .filter(is_not_sandbox_tx)
         .group_by(User.id, User.full_name, User.email, User.profile_image_url)
         .order_by(desc("score"))
         .limit(10)
@@ -67,6 +72,7 @@ def get_leaderboard(
             .filter(Transaction.status == TransactionStatus.SUCCESS)
             .filter(Transaction.created_at >= start_of_month)
             .filter(func.lower(Transaction.tx_type.cast(String)).in_(valid_tx_types))
+            .filter(is_not_sandbox_tx)
             .scalar()
         )
         user_score = float(user_score_query or 0)
@@ -81,6 +87,7 @@ def get_leaderboard(
             .filter(Transaction.created_at >= start_of_month)
             .filter(func.lower(Transaction.tx_type.cast(String)).in_(valid_tx_types))
             .filter(func.lower(User.role.cast(String)) != "admin")
+            .filter(is_not_sandbox_tx)
             .group_by(Transaction.user_id)
             .subquery()
         )
