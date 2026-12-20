@@ -60,13 +60,21 @@ def _request(method: str, path: str, payload: dict | None = None, params: dict |
     return data
 
 
-def create_paystack_checkout(email: str, amount_kobo: int, reference: str, callback_url: str) -> dict:
-    payload = {
+def create_paystack_checkout(
+    email: str,
+    amount_kobo: int,
+    reference: str,
+    callback_url: str,
+    channels: list[str] | None = None,
+) -> dict:
+    payload: dict = {
         "email": email,
         "amount": amount_kobo,
         "reference": reference,
         "callback_url": callback_url,
     }
+    if channels:
+        payload["channels"] = channels
     return _request("POST", "/transaction/initialize", payload=payload)
 
 

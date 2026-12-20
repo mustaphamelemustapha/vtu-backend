@@ -13,6 +13,7 @@ class WalletOut(BaseModel):
 class FundWalletRequest(BaseModel):
     amount: Decimal
     callback_url: str | None = None
+    channels: list[str] | None = None
 
 
 class LedgerOut(BaseModel):

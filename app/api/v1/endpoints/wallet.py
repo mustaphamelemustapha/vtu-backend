@@ -1245,6 +1245,7 @@ def fund_wallet(request: Request, payload: FundWalletRequest, user: User = Depen
             amount_kobo=int(payload.amount * 100),
             reference=reference,
             callback_url=callback_url,
+            channels=payload.channels,
         )
         return paystack_response
     except Exception:
