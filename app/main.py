@@ -908,6 +908,8 @@ def _ensure_system_settings_columns() -> None:
             statements.append("ALTER TABLE system_settings_config ADD COLUMN instagram_url VARCHAR(255)")
         if "tiktok_url" not in cols:
             statements.append("ALTER TABLE system_settings_config ADD COLUMN tiktok_url VARCHAR(255)")
+        if "home_adverts_json" not in cols:
+            statements.append("ALTER TABLE system_settings_config ADD COLUMN home_adverts_json TEXT")
 
         if not statements:
             return

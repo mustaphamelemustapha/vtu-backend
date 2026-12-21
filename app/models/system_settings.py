@@ -21,6 +21,7 @@ class SystemSettings(Base):
     instagram_url = Column(String(255), nullable=True)
     tiktok_url = Column(String(255), nullable=True)
     announcement_banner = Column(Text, nullable=True)
+    home_adverts_json = Column(Text, nullable=True)
     maintenance_mode = Column(Boolean, default=False)
     maintenance_message = Column(Text, nullable=True, default="Mele Data is currently undergoing scheduled server upgrades. Services will resume shortly.")
     min_app_version = Column(String(50), nullable=True, default="1.0.0")

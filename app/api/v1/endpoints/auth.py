@@ -445,6 +445,31 @@ def delete_me(
     return Message(message="Account deleted successfully")
 
 
+def _parse_home_adverts(raw_json: Optional[str]) -> list:
+    if not raw_json:
+        return []
+    try:
+        import json
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, list):
+            return []
+        result = []
+        for idx, item in enumerate(parsed):
+            if isinstance(item, dict):
+                img = str(item.get("image_url") or item.get("imageUrl") or "").strip()
+                if not img:
+                    continue
+                result.append({
+                    "id": str(item.get("id") or f"adv_{idx}"),
+                    "imageUrl": img,
+                    "actionUrl": str(item.get("action_url") or item.get("actionUrl") or "").strip(),
+                    "title": "",
+                })
+        return result
+    except Exception:
+        return []
+
+
 @router.get("/app-config")
 def app_config(request: Request, db: Session = Depends(get_db)):
     try:
@@ -482,6 +507,7 @@ def app_config(request: Request, db: Session = Depends(get_db)):
         "whatsapp_channel_url": getattr(cfg, "whatsapp_channel_url", None) or "",
         "instagram_url": getattr(cfg, "instagram_url", None) or "",
         "tiktok_url": getattr(cfg, "tiktok_url", None) or "",
+        "home_adverts": _parse_home_adverts(getattr(cfg, "home_adverts_json", None)),
     }
 
 

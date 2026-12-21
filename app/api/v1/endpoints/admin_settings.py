@@ -1,7 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
+import os
+import shutil
+import uuid
 
 from app.core.database import get_db
 from app.models.system_settings import SystemSettings
@@ -26,6 +29,7 @@ class SystemSettingsUpdate(BaseModel):
     instagram_url: Optional[str] = None
     tiktok_url: Optional[str] = None
     announcement_banner: Optional[str] = None
+    home_adverts_json: Optional[str] = None
     maintenance_mode: Optional[bool] = None
     maintenance_message: Optional[str] = None
     min_app_version: Optional[str] = None
@@ -139,4 +143,37 @@ def purge_welcome_bonuses(
 ):
     from app.services.commissions import purge_accidental_welcome_bonuses
     return purge_accidental_welcome_bonuses(db, brand="meledata")
+
+
+@router.post("/home-adverts/upload")
+def upload_home_advert_image(
+    request: Request,
+    image: UploadFile = File(...),
+    admin=Depends(require_admin),
+):
+    if not (image.content_type or "").startswith("image/"):
+        raise HTTPException(status_code=400, detail="File provided is not an image.")
+    extension = image.filename.split(".")[-1] if image.filename and "." in image.filename else "jpg"
+    from app.core.config import settings
+    if settings.cloudinary_url:
+        try:
+            import cloudinary.uploader
+            res = cloudinary.uploader.upload(
+                image.file,
+                folder="vtu/home_adverts",
+                public_id=f"advert_{uuid.uuid4().hex}",
+                resource_type="image",
+            )
+            return {"image_url": res.get("secure_url")}
+        except Exception:
+            raise HTTPException(status_code=500, detail="Failed to upload advert image to cloud storage.")
+    os.makedirs(os.path.join("uploads", "home_adverts"), exist_ok=True)
+    filename = f"advert_{uuid.uuid4().hex}.{extension}"
+    file_path = os.path.join("uploads", "home_adverts", filename)
+    with open(file_path, "wb") as buf:
+        shutil.copyfileobj(image.file, buf)
+    host_url = str(request.base_url).rstrip("/")
+    if "sslip.io" not in host_url and not host_url.startswith("http://127.") and not host_url.startswith("http://localhost"):
+        host_url = host_url.replace("http://", "https://")
+    return {"image_url": f"{host_url}/static/home_adverts/{filename}"}
 
