@@ -445,7 +445,7 @@ def delete_me(
     return Message(message="Account deleted successfully")
 
 
-def _parse_home_adverts(raw_json: Optional[str]) -> list:
+def _parse_home_adverts(raw_json: str | None) -> list:
     if not raw_json:
         return []
     try:
