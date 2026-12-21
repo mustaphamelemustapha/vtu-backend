@@ -39,6 +39,7 @@ class SystemSettingsUpdate(BaseModel):
     release_notes: Optional[str] = None
 
 @router.get("/")
+@router.get("/system")
 def get_settings(db: Session = Depends(get_db), admin=Depends(require_admin)):
     settings = db.query(SystemSettings).first()
     if not settings:
@@ -49,6 +50,7 @@ def get_settings(db: Session = Depends(get_db), admin=Depends(require_admin)):
     return settings
 
 @router.put("/")
+@router.put("/system")
 def update_settings(payload: SystemSettingsUpdate, db: Session = Depends(get_db), admin=Depends(require_admin)):
     settings = db.query(SystemSettings).first()
     if not settings:
