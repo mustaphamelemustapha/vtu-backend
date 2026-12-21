@@ -154,7 +154,8 @@ def upload_home_advert_image(
     if not (image.content_type or "").startswith("image/"):
         raise HTTPException(status_code=400, detail="File provided is not an image.")
     extension = image.filename.split(".")[-1] if image.filename and "." in image.filename else "jpg"
-    from app.core.config import settings
+    from app.core.config import get_settings
+    settings = get_settings()
     if settings.cloudinary_url:
         try:
             import cloudinary.uploader
@@ -176,4 +177,24 @@ def upload_home_advert_image(
     if "sslip.io" not in host_url and not host_url.startswith("http://127.") and not host_url.startswith("http://localhost"):
         host_url = host_url.replace("http://", "https://")
     return {"image_url": f"{host_url}/static/home_adverts/{filename}"}
+
+
+class HomeAdvertsUpdate(BaseModel):
+    home_adverts_json: str = "[]"
+
+
+@router.put("/home-adverts")
+def update_home_adverts(
+    payload: HomeAdvertsUpdate,
+    db: Session = Depends(get_db),
+    admin=Depends(require_admin),
+):
+    cfg = db.query(SystemSettings).first()
+    if not cfg:
+        cfg = SystemSettings()
+        db.add(cfg)
+    cfg.home_adverts_json = payload.home_adverts_json
+    db.commit()
+    db.refresh(cfg)
+    return {"status": "ok", "home_adverts_json": cfg.home_adverts_json}
 
