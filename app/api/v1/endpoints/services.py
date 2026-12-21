@@ -232,13 +232,21 @@ def purchase_airtime(request: Request, payload: AirtimePurchaseRequest, user: Us
             UserPromo.id == payload.user_promo_id,
             UserPromo.user_id == user.id,
             UserPromo.status == "READY"
-        ).first()
+        ).with_for_update().first()
         if not user_promo:
             raise HTTPException(status_code=400, detail="Invalid or expired promo.")
             
         promo_code = user_promo.promo_code
         if not promo_code.is_active or (promo_code.expires_at and promo_code.expires_at < datetime.now(timezone.utc)):
             raise HTTPException(status_code=400, detail="Promo code is inactive or expired.")
+
+        already_used_promo = db.query(UserPromo).filter(
+            UserPromo.user_id == user.id,
+            UserPromo.promo_code_id == promo_code.id,
+            UserPromo.status == "USED"
+        ).first()
+        if already_used_promo:
+            raise HTTPException(status_code=400, detail="You have already used this promo. Wait for a new promo to be launched.")
             
         if promo_code.applicable_network != "ALL" and promo_code.applicable_network.upper() != selected_network.upper():
             raise HTTPException(status_code=400, detail=f"Promo is only applicable for {promo_code.applicable_network}.")
@@ -260,9 +268,13 @@ def purchase_airtime(request: Request, payload: AirtimePurchaseRequest, user: Us
     existing = db.query(ServiceTransaction).filter(ServiceTransaction.user_id == user.id, ServiceTransaction.reference == reference).first()
     if existing:
         return {"reference": existing.reference, "status": existing.status, "message": existing.failure_reason or ""}
-    # 1. DEBIT WALLET
+    # 1. DEBIT WALLET (and mark promo USED atomically to prevent double-use)
     try:
         debit_wallet(db, wallet, charge_amount, reference, "Airtime purchase")
+        if user_promo is not None:
+            from datetime import datetime, timezone
+            user_promo.status = "USED"
+            user_promo.used_at = datetime.now(timezone.utc)
     except HTTPException:
         raise
     except Exception as e:
@@ -411,6 +423,12 @@ def purchase_airtime(request: Request, payload: AirtimePurchaseRequest, user: Us
             tx.meta = {**(tx.meta or {}), **result.meta}
         credit_wallet(db2, wallet, charge_amount, reference, "Auto refund for failed airtime purchase")
         tx.status = TransactionStatus.REFUNDED.value
+        if getattr(payload, "user_promo_id", None):
+            from app.models.promo import UserPromo
+            up = db2.query(UserPromo).get(payload.user_promo_id)
+            if up:
+                up.status = "READY"
+                up.used_at = None
         db2.commit()
         if fcm_token:
             try:

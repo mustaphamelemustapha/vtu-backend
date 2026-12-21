@@ -18,6 +18,8 @@ class PromoCodeBase(BaseModel):
 
 class PromoCodeOut(PromoCodeBase):
     id: int
+    current_uses: int = 0
+    max_total_uses: Optional[int] = None
     created_at: datetime
     
     class Config:
@@ -25,6 +27,9 @@ class PromoCodeOut(PromoCodeBase):
 
 class PromoCodeCreate(PromoCodeBase):
     max_total_uses: Optional[int] = None
+
+class PromoToggleRequest(BaseModel):
+    is_active: Optional[bool] = None
 
 class UserPromoOut(BaseModel):
     id: int

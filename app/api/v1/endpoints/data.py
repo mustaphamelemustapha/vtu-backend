@@ -484,13 +484,21 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
             UserPromo.id == payload.user_promo_id,
             UserPromo.user_id == user.id,
             UserPromo.status == "READY"
-        ).first()
+        ).with_for_update().first()
         if not user_promo:
             raise HTTPException(status_code=400, detail="Invalid or expired promo.")
             
         promo_code = user_promo.promo_code
         if not promo_code.is_active or (promo_code.expires_at and promo_code.expires_at < datetime.now(timezone.utc)):
             raise HTTPException(status_code=400, detail="Promo code is inactive or expired.")
+
+        already_used_promo = db.query(UserPromo).filter(
+            UserPromo.user_id == user.id,
+            UserPromo.promo_code_id == promo_code.id,
+            UserPromo.status == "USED"
+        ).first()
+        if already_used_promo:
+            raise HTTPException(status_code=400, detail="You have already used this promo. Wait for a new promo to be launched.")
             
         if promo_code.applicable_network != "ALL" and promo_code.applicable_network.upper() != plan.network.upper():
             raise HTTPException(status_code=400, detail=f"Promo is only applicable for {promo_code.applicable_network}.")
@@ -537,9 +545,13 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
             "provider_reference": existing.external_reference or "",
         }
 
-    # 1. DEBIT WALLET
+    # 1. DEBIT WALLET (and reserve/mark promo USED atomically to prevent double-use)
     try:
         debit_wallet(db, wallet, price, reference, f"Data Purchase: {plan.plan_name} ({phone})")
+        if user_promo is not None:
+            from datetime import datetime, timezone
+            user_promo.status = "USED"
+            user_promo.used_at = datetime.now(timezone.utc)
     except HTTPException:
         raise
     except Exception as e:
@@ -1044,13 +1056,18 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
         db2.add(api_log)
         db2.commit()
 
-        if final_status in ["success", "pending"] and payload.user_promo_id:
+        if payload.user_promo_id:
             from app.models.promo import UserPromo
             from datetime import datetime, timezone
             up = db2.query(UserPromo).get(payload.user_promo_id)
             if up:
-                up.status = "USED"
-                up.used_at = datetime.now(timezone.utc)
+                if final_status == "failed":
+                    up.status = "READY"
+                    up.used_at = None
+                elif final_status in ["success", "pending"]:
+                    up.status = "USED"
+                    if not up.used_at:
+                        up.used_at = datetime.now(timezone.utc)
                 db2.commit()
 
         return {

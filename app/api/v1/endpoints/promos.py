@@ -6,10 +6,58 @@ from datetime import datetime, timezone
 from app.core.database import get_db
 from app.models.user import User
 from app.models.promo import PromoCode, UserPromo
-from app.schemas.promo import ClaimPromoRequest, UserPromoOut, PromoCodeOut, PromoCodeCreate
+from app.schemas.promo import ClaimPromoRequest, UserPromoOut, PromoCodeOut, PromoCodeCreate, PromoToggleRequest
 from app.dependencies import get_current_user, require_admin
 
 router = APIRouter()
+
+@router.get("/admin/list", response_model=List[PromoCodeOut])
+def list_promos_admin(
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+):
+    """
+    [Admin Only] List all promo codes ordered by newest first.
+    """
+    return db.query(PromoCode).order_by(PromoCode.created_at.desc()).all()
+
+@router.patch("/admin/{promo_id}/toggle", response_model=PromoCodeOut)
+def toggle_promo_admin(
+    promo_id: int,
+    payload: PromoToggleRequest = None,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+):
+    """
+    [Admin Only] Turn a promo code ON or OFF.
+    """
+    promo = db.query(PromoCode).filter(PromoCode.id == promo_id).first()
+    if not promo:
+        raise HTTPException(status_code=404, detail="Promo code not found.")
+    if payload is not None and payload.is_active is not None:
+        promo.is_active = bool(payload.is_active)
+    else:
+        promo.is_active = not bool(promo.is_active)
+    db.commit()
+    db.refresh(promo)
+    return promo
+
+@router.delete("/admin/{promo_id}")
+def delete_promo_admin(
+    promo_id: int,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+):
+    """
+    [Admin Only] Delete a promo code and its unredeemed claims.
+    """
+    promo = db.query(PromoCode).filter(PromoCode.id == promo_id).first()
+    if not promo:
+        raise HTTPException(status_code=404, detail="Promo code not found.")
+    db.query(UserPromo).filter(UserPromo.promo_code_id == promo.id).delete()
+    db.delete(promo)
+    db.commit()
+    return {"status": "deleted", "id": promo_id}
 
 @router.post("/admin/create", response_model=PromoCodeOut)
 def create_promo(
@@ -91,13 +139,24 @@ def claim_promo(
             if now - created > timedelta(days=7):
                 raise HTTPException(status_code=400, detail="This promo code is specifically for new users.")
         
-    # Check if user already claimed it too many times
+    # Enforce once-per-user per launched promo: once used, cannot be claimed/used again
+    already_used = db.query(UserPromo).filter(
+        UserPromo.user_id == current_user.id,
+        UserPromo.promo_code_id == promo.id,
+        UserPromo.status == "USED"
+    ).first()
+    if already_used:
+        raise HTTPException(
+            status_code=400,
+            detail="You have already used this promo. Wait for a new promo to be launched."
+        )
+
     user_claims = db.query(UserPromo).filter(
         UserPromo.user_id == current_user.id,
         UserPromo.promo_code_id == promo.id
     ).count()
     
-    if user_claims >= promo.max_uses_per_user:
+    if user_claims >= max(1, min(promo.max_uses_per_user, 1)):
         raise HTTPException(status_code=400, detail="You have already claimed this promo code.")
         
     # Create UserPromo
