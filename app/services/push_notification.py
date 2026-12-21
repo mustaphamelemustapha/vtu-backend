@@ -51,6 +51,32 @@ class PushNotificationService:
             return None
 
     @classmethod
+    def _init_brand_app(cls, base_dir: str, brand_key: str, env_keys: list[str], filenames: list[str]):
+        cred_dict = None
+        for env_key in env_keys:
+            cred_dict = cls._parse_credential(os.getenv(env_key))
+            if cred_dict:
+                break
+        if cred_dict:
+            app_obj = cls._safe_init_app(credentials.Certificate(cred_dict), name=brand_key)
+            if app_obj:
+                cls._apps[brand_key] = app_obj
+                return
+
+        for fname in filenames:
+            for p in [
+                os.path.join(base_dir, fname),
+                os.path.join(os.getcwd(), fname),
+                f"/app/{fname}",
+                f"/etc/secrets/{fname}",
+            ]:
+                if os.path.exists(p):
+                    app_obj = cls._safe_init_app(credentials.Certificate(p), name=brand_key)
+                    if app_obj:
+                        cls._apps[brand_key] = app_obj
+                        return
+
+    @classmethod
     def _initialize(cls):
         if cls._initialized:
             return
@@ -58,51 +84,31 @@ class PushNotificationService:
         try:
             base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-            # 1. Kulloma Data App
-            kulloma_dict = cls._parse_credential(
-                os.getenv("FIREBASE_CREDENTIALS_KULLOMA_JSON") or os.getenv("FIREBASE_CREDENTIALS_KULLOMA_BASE64")
+            # 1. Brand-Isolated Firebase Apps (zero cross-brand collision)
+            cls._init_brand_app(
+                base_dir,
+                "kullomadata",
+                ["FIREBASE_CREDENTIALS_KULLOMA_JSON", "FIREBASE_CREDENTIALS_KULLOMA_BASE64", "FIREBASE_CREDENTIALS_KULLOMADATA_JSON", "FIREBASE_CREDENTIALS_KULLOMADATA_BASE64"],
+                ["firebase-adminsdk-kullomadata.json"],
             )
-            kulloma_path = None
-            for p in [
-                os.path.join(base_dir, "firebase-adminsdk-kullomadata.json"),
-                os.path.join(os.getcwd(), "firebase-adminsdk-kullomadata.json"),
-                "/app/firebase-adminsdk-kullomadata.json",
-            ]:
-                if os.path.exists(p):
-                    kulloma_path = p
-                    break
-
-            if kulloma_dict:
-                app_k = cls._safe_init_app(credentials.Certificate(kulloma_dict), name="kullomadata")
-                if app_k:
-                    cls._apps["kullomadata"] = app_k
-            elif kulloma_path:
-                app_k = cls._safe_init_app(credentials.Certificate(kulloma_path), name="kullomadata")
-                if app_k:
-                    cls._apps["kullomadata"] = app_k
-
-            # 2. Mele Data App
-            mele_dict = cls._parse_credential(
-                os.getenv("FIREBASE_CREDENTIALS_MELEDATA_JSON") or os.getenv("FIREBASE_CREDENTIALS_MELEDATA_BASE64")
+            cls._init_brand_app(
+                base_dir,
+                "meledata",
+                ["FIREBASE_CREDENTIALS_MELEDATA_JSON", "FIREBASE_CREDENTIALS_MELEDATA_BASE64"],
+                ["firebase-adminsdk-meledata.json"],
             )
-            mele_path = None
-            for p in [
-                os.path.join(base_dir, "firebase-adminsdk-meledata.json"),
-                os.path.join(os.getcwd(), "firebase-adminsdk-meledata.json"),
-                "/app/firebase-adminsdk-meledata.json",
-            ]:
-                if os.path.exists(p):
-                    mele_path = p
-                    break
-
-            if mele_dict:
-                app_m = cls._safe_init_app(credentials.Certificate(mele_dict), name="meledata")
-                if app_m:
-                    cls._apps["meledata"] = app_m
-            elif mele_path:
-                app_m = cls._safe_init_app(credentials.Certificate(mele_path), name="meledata")
-                if app_m:
-                    cls._apps["meledata"] = app_m
+            cls._init_brand_app(
+                base_dir,
+                "mzdata",
+                ["FIREBASE_CREDENTIALS_MZDATA_JSON", "FIREBASE_CREDENTIALS_MZDATA_BASE64"],
+                ["firebase-adminsdk-mzdata.json"],
+            )
+            cls._init_brand_app(
+                base_dir,
+                "yaskudata",
+                ["FIREBASE_CREDENTIALS_YASKUDATA_JSON", "FIREBASE_CREDENTIALS_YASKUDATA_BASE64"],
+                ["firebase-adminsdk-yaskudata.json"],
+            )
 
             # 3. Default App
             default_dict = cls._parse_credential(
@@ -167,6 +173,13 @@ class PushNotificationService:
         if "mz" in norm:
             if "mzdata" in cls._apps:
                 return cls._apps["mzdata"]
+            logger.warning("get_app: MZ Data requested but 'mzdata' Firebase app is not loaded.")
+            return None
+
+        if "yasku" in norm:
+            if "yaskudata" in cls._apps:
+                return cls._apps["yaskudata"]
+            logger.warning("get_app: Yasku Data requested but 'yaskudata' Firebase app is not loaded.")
             return None
 
         return cls._apps.get("default")
@@ -334,6 +347,9 @@ class PushNotificationService:
             elif "mz" in norm_brand:
                 topics = ["mzdata_users"]
                 app = cls.get_app("mzdata")
+            elif "yasku" in norm_brand:
+                topics = ["yaskudata_users"]
+                app = cls.get_app("yaskudata")
             else:
                 topics = ["all_users"]
                 app = cls.get_app("default")

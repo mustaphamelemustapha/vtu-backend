@@ -109,10 +109,12 @@ def _get_tokens_for_brand(db: Session, target_brand: str) -> list[str]:
                 and_(
                     User.brand != "kullomadata",
                     User.brand != "mzdata",
+                    User.brand != "yaskudata",
                 ),
             ),
             ~User.email.ilike("%kulloma%"),
             ~User.email.ilike("%mzdata%"),
+            ~User.email.ilike("%yasku%"),
         )
     elif "mz" in norm:
         query = db.query(User.fcm_token).filter(
@@ -121,6 +123,15 @@ def _get_tokens_for_brand(db: Session, target_brand: str) -> list[str]:
             or_(
                 User.brand == "mzdata",
                 User.email.ilike("%mzdata%"),
+            ),
+        )
+    elif "yasku" in norm:
+        query = db.query(User.fcm_token).filter(
+            User.fcm_token.isnot(None),
+            User.fcm_token != "",
+            or_(
+                User.brand == "yaskudata",
+                User.email.ilike("%yasku%"),
             ),
         )
     else:
