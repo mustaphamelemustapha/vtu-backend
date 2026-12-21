@@ -159,7 +159,7 @@ class PushNotificationService:
             if "meledata" in cls._apps:
                 return cls._apps["meledata"]
             default_app = cls._apps.get("default")
-            if default_app and getattr(default_app, "project_id", "") == "axisvtu":
+            if default_app and getattr(default_app, "project_id", "") != "kullomadata-c6c44":
                 return default_app
             logger.warning("get_app: Mele Data requested but 'meledata' Firebase app is not loaded.")
             return None

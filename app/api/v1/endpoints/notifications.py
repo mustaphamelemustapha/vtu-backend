@@ -104,8 +104,13 @@ def _get_tokens_for_brand(db: Session, target_brand: str) -> list[str]:
         query = db.query(User.fcm_token).filter(
             User.fcm_token.isnot(None),
             User.fcm_token != "",
-            User.brand != "kullomadata",
-            User.brand != "mzdata",
+            or_(
+                User.brand.is_(None),
+                and_(
+                    User.brand != "kullomadata",
+                    User.brand != "mzdata",
+                ),
+            ),
             ~User.email.ilike("%kulloma%"),
             ~User.email.ilike("%mzdata%"),
         )
