@@ -458,11 +458,14 @@ def admin_send_push_only(
             target_brand=target_brand,
         )
         if not success:
-            raise HTTPException(status_code=500, detail="Failed to send push notification")
+            detail_msg = PushNotificationService._last_error or "Failed to send push notification"
+            raise HTTPException(status_code=500, detail=detail_msg)
+    except HTTPException:
+        raise
     except Exception as push_exc:
         import logging
         logging.getLogger(__name__).warning("Failed to send push notification: %s", push_exc)
-        raise HTTPException(status_code=500, detail="Error occurred while sending push notification")
+        raise HTTPException(status_code=500, detail=f"Push error: {push_exc}")
         
     return {
         "status": "success", 

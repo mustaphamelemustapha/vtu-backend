@@ -8,6 +8,7 @@ logger = logging.getLogger(__name__)
 class PushNotificationService:
     _initialized = False
     _apps: dict = {}
+    _last_error: str = ""
 
     @classmethod
     def _parse_credential(cls, raw: str | None):
@@ -299,7 +300,9 @@ class PushNotificationService:
         target_brand: str = "all",
     ) -> bool:
         cls._initialize()
+        cls._last_error = ""
         if not cls._initialized:
+            cls._last_error = "Firebase Admin SDK is not initialized on server."
             return False
 
         try:
@@ -355,6 +358,7 @@ class PushNotificationService:
                 app = cls.get_app("default")
 
             if not app:
+                cls._last_error = f"No Firebase app configured for brand '{norm_brand}'."
                 logger.warning(f"No Firebase app configured for brand '{norm_brand}'. Broadcast skipped.")
                 return False
 
@@ -374,11 +378,16 @@ class PushNotificationService:
                         )
                         batch_res = messaging.send_each_for_multicast(multicast_msg, app=app)
                         multicast_successes += batch_res.success_count
+                        if batch_res.failure_count > 0 and batch_res.responses:
+                            first_err = next((str(r.exception) for r in batch_res.responses if not r.success and r.exception), "")
+                            if first_err:
+                                cls._last_error = first_err
                         logger.info(
                             f"FCM multicast batch sent strictly for '{norm_brand}' ({getattr(app, 'project_id', '')}): "
                             f"{batch_res.success_count} success, {batch_res.failure_count} failures."
                         )
                     except Exception as multi_err:
+                        cls._last_error = str(multi_err)
                         logger.warning(f"FCM multicast batch failed for brand '{norm_brand}': {multi_err}")
 
             # 2. Fallback to topic broadcast only if no direct tokens succeeded (prevents duplicate delivery)
@@ -397,9 +406,11 @@ class PushNotificationService:
                         logger.info(f"FCM broadcast to topic '{t}' for '{norm_brand}' succeeded: {resp}")
                         topic_sent = True
                     except Exception as top_err:
+                        cls._last_error = str(top_err)
                         logger.warning(f"FCM broadcast to topic '{t}' failed: {top_err}")
 
             return multicast_successes > 0 or topic_sent
         except Exception as e:
+            cls._last_error = str(e)
             logger.error(f"Error sending FCM broadcast: {e}")
             return False
