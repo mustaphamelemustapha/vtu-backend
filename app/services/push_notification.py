@@ -358,25 +358,10 @@ class PushNotificationService:
                 logger.warning(f"No Firebase app configured for brand '{norm_brand}'. Broadcast skipped.")
                 return False
 
-            topic_sent = False
-            for t in topics:
-                try:
-                    message = messaging.Message(
-                        notification=messaging.Notification(title=title, body=body, image=image_url),
-                        data=data_payload,
-                        topic=t,
-                        android=android_config,
-                        apns=apns_config,
-                    )
-                    resp = messaging.send(message, app=app)
-                    logger.info(f"FCM broadcast to topic '{t}' for '{norm_brand}' succeeded: {resp}")
-                    topic_sent = True
-                except Exception as top_err:
-                    logger.warning(f"FCM broadcast to topic '{t}' failed: {top_err}")
-
-            # 2. Only fallback to direct device token multicast if topic broadcast did not send (prevents duplicate delivery)
-            if not topic_sent and tokens:
-                unique_tokens = list({str(tok).strip() for tok in tokens if tok and str(tok).strip()})
+            # 1. Prefer direct device token multicast when tokens are available (guaranteed delivery even if topic subscription lagged)
+            unique_tokens = list({str(tok).strip() for tok in (tokens or []) if tok and str(tok).strip()})
+            multicast_successes = 0
+            if unique_tokens:
                 for i in range(0, len(unique_tokens), 500):
                     batch = unique_tokens[i:i+500]
                     try:
@@ -388,14 +373,33 @@ class PushNotificationService:
                             apns=apns_config,
                         )
                         batch_res = messaging.send_each_for_multicast(multicast_msg, app=app)
+                        multicast_successes += batch_res.success_count
                         logger.info(
-                            f"FCM fallback multicast batch sent strictly for '{norm_brand}' ({getattr(app, 'project_id', '')}): "
+                            f"FCM multicast batch sent strictly for '{norm_brand}' ({getattr(app, 'project_id', '')}): "
                             f"{batch_res.success_count} success, {batch_res.failure_count} failures."
                         )
                     except Exception as multi_err:
                         logger.warning(f"FCM multicast batch failed for brand '{norm_brand}': {multi_err}")
 
-            return True
+            # 2. Fallback to topic broadcast only if no direct tokens succeeded (prevents duplicate delivery)
+            topic_sent = False
+            if multicast_successes == 0:
+                for t in topics:
+                    try:
+                        message = messaging.Message(
+                            notification=messaging.Notification(title=title, body=body, image=image_url),
+                            data=data_payload,
+                            topic=t,
+                            android=android_config,
+                            apns=apns_config,
+                        )
+                        resp = messaging.send(message, app=app)
+                        logger.info(f"FCM broadcast to topic '{t}' for '{norm_brand}' succeeded: {resp}")
+                        topic_sent = True
+                    except Exception as top_err:
+                        logger.warning(f"FCM broadcast to topic '{t}' failed: {top_err}")
+
+            return multicast_successes > 0 or topic_sent
         except Exception as e:
             logger.error(f"Error sending FCM broadcast: {e}")
             return False
