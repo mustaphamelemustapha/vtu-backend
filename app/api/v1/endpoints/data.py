@@ -26,6 +26,7 @@ from app.services.amigo import (
      split_plan_code,
 )
 from app.providers.smeplug_provider import SMEPlugProvider
+from app.providers.simplug_provider import SIMPlugProvider
 from app.providers.autosync_provider import AutosyncProvider
 from app.providers.mzdata_provider import MZDataProvider
 from app.providers.boltnet_provider import BoltnetProvider
@@ -622,6 +623,13 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
                 p_res = sme.purchase_network_data(net_id, phone, p_plan_id or plan_plan_code, target_ref)
                 tx_provider = "smeplug"
 
+            elif p_name == "simplug":
+                simplug = SIMPlugProvider()
+                simplug_network_map = {"mtn": 1, "glo": 2, "9mobile": 3, "airtel": 4}
+                net_id = simplug_network_map.get(network_key, 1)
+                p_res = simplug.purchase_network_data(net_id, phone, p_plan_id or plan_plan_code, target_ref)
+                tx_provider = "simplug"
+
             elif p_name == "autosync":
                 autosync = AutosyncProvider()
                 p_res = autosync.purchase_network_data(
@@ -720,7 +728,7 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
                 )
                 tx_provider = "telecom_abode"
 
-            elif p_name and p_name not in ("amigo", "clubkonnect", "smeplug", "sim", "autosync", "mzdata", "boltnet", "telecom_abode", "telecomabode"):
+            elif p_name and p_name not in ("amigo", "clubkonnect", "smeplug", "simplug", "sim", "autosync", "mzdata", "boltnet", "telecom_abode", "telecomabode"):
                 from app.core.database import SessionLocal
                 _db = SessionLocal()
                 try:

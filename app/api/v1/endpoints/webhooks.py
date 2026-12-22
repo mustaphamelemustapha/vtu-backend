@@ -354,6 +354,77 @@ def smeplug_webhook(request: Request, raw_body: bytes = Depends(get_raw_body), d
 
     return {"status": "ok"}
 
+@router.post("/simplug")
+@router.post("/simplug/")
+def simplug_webhook(raw_body: bytes = Depends(get_raw_body), db: Session = Depends(get_db)):
+    """Handle SIMPlug Cloud Hosting queue.request.completed / queue.request.failed webhooks."""
+    payload = json.loads(raw_body)
+    logger.info("SIMPlug Webhook received: %s", payload)
+
+    event = str(payload.get("event") or "").strip().lower()
+    resp_block = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+    resp_data = resp_block.get("data") if isinstance(resp_block.get("data"), dict) else {}
+    tx_ref = str(
+        payload.get("transaction_reference")
+        or resp_data.get("transaction_reference")
+        or ""
+    ).strip()
+    status = str(
+        payload.get("status")
+        or resp_block.get("status")
+        or resp_data.get("status")
+        or ""
+    ).strip().lower()
+
+    if not tx_ref:
+        return {"status": "ignored"}
+
+    transaction = (
+        db.query(Transaction)
+        .filter(
+            (Transaction.external_reference == tx_ref)
+            | (Transaction.reference == tx_ref)
+        )
+        .first()
+    )
+    if not transaction:
+        logger.warning("SIMPlug Webhook: Transaction not found for ref %s", tx_ref)
+        return {"status": "ignored"}
+
+    if transaction.status in {TransactionStatus.SUCCESS, TransactionStatus.REFUNDED}:
+        return {"status": "ok"}
+
+    if event == "queue.request.completed" or status in {"successful", "success"}:
+        transaction.status = TransactionStatus.SUCCESS
+        transaction.external_reference = tx_ref
+        db.commit()
+        try:
+            from app.services.referrals import trigger_referral_data_activity
+            trigger_referral_data_activity(db, transaction)
+            db.commit()
+        except Exception as ref_exc:
+            logger.error("Failed to trigger referral activity in SIMPlug webhook: %s", ref_exc)
+        dispatch_developer_webhook(transaction, transaction.user)
+    elif event == "queue.request.failed" or status == "failed":
+        plan = db.query(DataPlan).filter(DataPlan.plan_code == transaction.data_plan_code).first() if transaction.data_plan_code else None
+        has_fallback = bool(plan and plan.fallback_provider and str(plan.fallback_provider).strip().lower() not in {"", "none"})
+        if has_fallback or _tx_age_seconds(transaction) < 45:
+            return {"status": "ok"}
+        wallet = get_or_create_wallet(db, transaction.user_id)
+        credit_wallet(
+            db,
+            wallet,
+            Decimal(transaction.amount),
+            transaction.reference,
+            f"Refund for failed SIMPlug data purchase (Ref: {tx_ref})",
+        )
+        transaction.status = TransactionStatus.REFUNDED
+        db.commit()
+        dispatch_developer_webhook(transaction, transaction.user)
+
+    return {"status": "ok"}
+
+
 @router.post("/monnify")
 @router.post("/monnify/")
 @router.post("/monnify/webhook")
