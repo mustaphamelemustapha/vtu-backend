@@ -36,7 +36,9 @@ from app.services.circuit_breaker import record_provider_outcome, select_provide
 
 # Providers/Clients
 from app.providers.smeplug_provider import SMEPlugProvider
+from app.providers.simplug_provider import SIMPlugProvider
 from app.providers.mzdata_provider import MZDataProvider
+from app.models.integration import IntegrationProvider
 from app.services.amigo import AmigoClient, AmigoApiError, resolve_network_id, normalize_plan_code
 from app.services.bills import get_bills_provider
 from app.dependencies import get_current_user
@@ -824,6 +826,11 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
                 sme_network_map = {"mtn": 1, "airtel": 2, "9mobile": 3, "glo": 4}
                 net_id = sme_network_map.get(network_key, 2)
                 p_res = sme.purchase_network_data(net_id, phone, target_plan_id, target_ref)
+            elif p_name == "simplug":
+                simplug = SIMPlugProvider()
+                simplug_network_map = {"mtn": 1, "glo": 2, "9mobile": 3, "airtel": 4}
+                net_id = simplug_network_map.get(network_key, 1)
+                p_res = simplug.purchase_network_data(net_id, phone, target_plan_id, target_ref)
             elif p_name == "mzdata":
                 mzdata = MZDataProvider()
                 mzdata_network_map = {"mtn": 1, "airtel": 2, "glo": 3, "9mobile": 4}
@@ -883,7 +890,7 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
                 boltnet_network_map = {"mtn": 1, "airtel": 2, "glo": 3, "9mobile": 4}
                 net_id = boltnet_network_map.get(network_key, 1)
                 p_res = boltnet.purchase_network_data(net_id, phone, str(target_plan_id), target_ref)
-            elif p_name and p_name not in ("amigo", "clubkonnect", "smeplug", "sim", "autosync", "mzdata", "boltnet", "telecom_abode", "telecomabode"):
+            elif p_name and p_name not in ("amigo", "clubkonnect", "smeplug", "simplug", "sim", "autosync", "mzdata", "boltnet", "telecom_abode", "telecomabode"):
                 from app.core.database import SessionLocal
                 import requests
                 _db = SessionLocal()
