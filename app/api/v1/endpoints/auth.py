@@ -577,19 +577,3 @@ def acknowledge_agent_upgrade(
     db.commit()
     return Message(message="Agent upgrade notification marked as seen.")
 
-
-@router.api_route("/setup-admin", methods=["GET", "POST"], response_model=Message)
-def setup_admin(
-    email: str,
-    secret: str,
-    db: Session = Depends(get_db)
-):
-    if secret != "kulloma2026":
-        raise HTTPException(status_code=403, detail="Invalid secret")
-    clean_email = email.strip().lower()
-    user = db.query(User).filter((User.email == email) | (User.email == clean_email)).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    user.role = UserRole.ADMIN
-    db.commit()
-    return Message(message=f"Success! User ID: {user.id}, {user.email} is an ADMIN.")
