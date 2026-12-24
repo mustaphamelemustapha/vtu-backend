@@ -48,6 +48,15 @@ class RegisterRequest(BaseModel):
 
     _password_len = validator("password", allow_reuse=True)(_validate_password_length)
 
+    @validator("full_name", pre=True)
+    def _validate_full_name(cls, v):
+        clean = " ".join(str(v or "").split())
+        if len(clean) < 2 or len(clean) > 255:
+            raise ValueError("Full name must be between 2 and 255 characters")
+        if clean.lower() in {"submit", "test", "admin", "user", "none", "null", "n/a", "na"}:
+            raise ValueError("Please enter your real full name")
+        return clean
+
     @validator("state", pre=True, always=True)
     def _validate_state(cls, v):
         return validate_nigerian_state(v)
