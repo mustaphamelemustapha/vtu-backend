@@ -135,7 +135,15 @@ def get_finance_overview(
     # 2. COGS (Cost of Goods Sold)
     # Estimate Data COGS using current DataPlan base_price with case-insensitive plan_code match
     data_cogs_amount = (
-        db.query(func.sum(func.coalesce(func.nullif(DataPlan.base_price, 0), Transaction.amount * Decimal("0.90"))))
+        db.query(
+            func.sum(
+                func.coalesce(
+                    func.nullif(Transaction.cost_price, 0),
+                    func.nullif(DataPlan.base_price, 0),
+                    Transaction.amount * Decimal("0.90"),
+                )
+            )
+        )
         .select_from(Transaction)
         .outerjoin(
             DataPlan,

@@ -780,6 +780,7 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
     tx = Transaction(
         user_id=user.id,
         amount=price,
+        cost_price=plan.base_price,
         tx_type=TransactionType.DATA,
         status=TransactionStatus.PENDING,
         reference=client_ref,

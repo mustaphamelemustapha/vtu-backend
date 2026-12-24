@@ -563,6 +563,7 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
     transaction = Transaction(
         user_id=user.id,
         amount=price,
+        cost_price=plan.base_price,
         tx_type=TransactionType.DATA,
         status=TransactionStatus.PENDING,
         reference=reference,

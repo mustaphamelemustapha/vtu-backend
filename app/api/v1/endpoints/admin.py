@@ -314,7 +314,15 @@ def _compute_analytics(admin, db: Session):
 
     try:
         data_cost_estimate = (
-            db.query(func.sum(func.coalesce(func.nullif(DataPlan.base_price, 0), Transaction.amount * 0.90)))
+            db.query(
+                func.sum(
+                    func.coalesce(
+                        func.nullif(Transaction.cost_price, 0),
+                        func.nullif(DataPlan.base_price, 0),
+                        Transaction.amount * 0.90,
+                    )
+                )
+            )
             .select_from(Transaction)
             .outerjoin(
                 DataPlan,
@@ -461,7 +469,11 @@ def _compute_analytics(admin, db: Session):
 
     try:
         data_period_rows = (
-            db.query(Transaction.created_at, Transaction.amount, DataPlan.base_price)
+            db.query(
+                Transaction.created_at,
+                Transaction.amount,
+                func.coalesce(func.nullif(Transaction.cost_price, 0), func.nullif(DataPlan.base_price, 0)),
+            )
             .outerjoin(
                 DataPlan,
                 or_(

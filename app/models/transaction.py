@@ -50,6 +50,7 @@ class Transaction(Base, TimestampMixin):
     recipient_phone = Column(String(32), nullable=True)
     data_plan_code = Column(String(64), nullable=True)
     amount = Column(Numeric(12, 2), nullable=False)
+    cost_price = Column(Numeric(12, 2), nullable=True)
     status = Column(
         SafeSQLEnum(
             TransactionStatus,

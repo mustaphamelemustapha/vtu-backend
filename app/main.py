@@ -595,6 +595,15 @@ def _ensure_transaction_provider_columns() -> None:
             statements.append("ALTER TABLE transactions ADD COLUMN provider VARCHAR(64)")
         if "provider_plan_id" not in cols:
             statements.append("ALTER TABLE transactions ADD COLUMN provider_plan_id VARCHAR(64)")
+        if "cost_price" not in cols:
+            statements.append("ALTER TABLE transactions ADD COLUMN cost_price NUMERIC(12, 2)")
+            statements.append(
+                "UPDATE transactions SET cost_price = dp.base_price "
+                "FROM data_plans dp "
+                "WHERE transactions.cost_price IS NULL "
+                "AND LOWER(transactions.data_plan_code) = LOWER(dp.plan_code) "
+                "AND dp.base_price > 0"
+            )
 
         if not statements:
             return
