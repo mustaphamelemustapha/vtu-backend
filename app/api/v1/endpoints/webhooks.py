@@ -1654,3 +1654,77 @@ def telecom_abode_webhook(request: Request, raw_body: bytes = Depends(get_raw_bo
         return {"status": "ok", "message": "service refunded"}
 
     return {"status": "ok", "message": "pending"}
+
+
+@router.post("/switch")
+async def switch_webhook(request: Request, db: Session = Depends(get_db)):
+    """Receive HMAC-signed status callbacks from Central VTU Switch."""
+    raw_body = await request.body()
+    secret = str(getattr(get_settings(), "switch_webhook_secret", "") or "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="SWITCH_WEBHOOK_SECRET not configured")
+
+    sig_header = str(request.headers.get("X-Switch-Signature") or "").strip()
+    expected = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not sig_header or not hmac.compare_digest(sig_header, expected):
+        raise HTTPException(status_code=401, detail="Invalid Switch webhook signature")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    idem_key = str(payload.get("idempotency_key") or "").strip()
+    sw_ref = str(payload.get("reference") or "").strip()
+    status_str = str(payload.get("status") or "").strip().lower()
+
+    if not idem_key and not sw_ref:
+        return {"status": "ignored", "reason": "missing reference"}
+
+    query = db.query(Transaction)
+    if idem_key and sw_ref:
+        query = query.filter((Transaction.reference == idem_key) | (Transaction.external_reference == sw_ref))
+    elif idem_key:
+        query = query.filter(Transaction.reference == idem_key)
+    else:
+        query = query.filter(Transaction.external_reference == sw_ref)
+
+    if db.bind is not None and db.bind.dialect.name != "sqlite":
+        query = query.with_for_update()
+
+    tx = query.first()
+    if not tx:
+        return {"status": "ignored", "reason": "transaction not found"}
+
+    if tx.status in {TransactionStatus.SUCCESS, TransactionStatus.REFUNDED}:
+        return {"status": "ok", "message": "already finalized"}
+
+    if status_str == "success":
+        tx.status = TransactionStatus.SUCCESS
+        tx.failure_reason = None
+        if sw_ref:
+            tx.external_reference = sw_ref
+        db.commit()
+        dispatch_developer_webhook(tx, tx.user)
+        return {"status": "ok", "message": "marked success"}
+
+    if status_str in {"failed", "refunded"}:
+        reason = str(payload.get("failure_reason") or f"Switch reported {status_str}")[:255]
+        if sw_ref:
+            tx.external_reference = sw_ref
+        wallet = get_or_create_wallet(db, tx.user_id, for_update=(db.bind is not None and db.bind.dialect.name != "sqlite"))
+        credit_wallet(
+            db,
+            wallet,
+            Decimal(tx.amount),
+            f"{tx.reference}_refund",
+            f"Refund for failed Switch order (Ref: {sw_ref or tx.reference})",
+            commit=False,
+        )
+        tx.status = TransactionStatus.REFUNDED
+        tx.failure_reason = reason
+        db.commit()
+        dispatch_developer_webhook(tx, tx.user)
+        return {"status": "ok", "message": "refunded"}
+
+    return {"status": "ok", "message": "pending"}

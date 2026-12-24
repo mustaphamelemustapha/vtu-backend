@@ -154,6 +154,7 @@ def reconcile_pending_data_once(limit: int = 50) -> dict[str, int]:
         mzdata_client = None
         smeplug_client = None
         autosync_client = None
+        switch_client = None
 
         def _apply_status_check(tx: Transaction, label: str, res: dict) -> str:
             st = _normalize_text(res.get("status"))
@@ -195,7 +196,7 @@ def reconcile_pending_data_once(limit: int = 50) -> dict[str, int]:
             processed += 1
             tx_provider = _normalize_text(tx.provider) or "amigo"
 
-            if tx_provider in {"mzdata", "smeplug", "autosync"}:
+            if tx_provider in {"mzdata", "smeplug", "autosync", "switch"}:
                 try:
                     if tx_provider == "mzdata":
                         if mzdata_client is None:
@@ -209,6 +210,12 @@ def reconcile_pending_data_once(limit: int = 50) -> dict[str, int]:
                             smeplug_client = SMEPlugProvider(db=db)
                         res = smeplug_client.query_transaction(tx.reference)
                         label = "SMEPlug"
+                    elif tx_provider == "switch":
+                        if switch_client is None:
+                            from app.providers.switch_provider import SwitchProvider
+                            switch_client = SwitchProvider(db=db)
+                        res = switch_client.query_transaction(tx.reference, tx.external_reference)
+                        label = "Switch"
                     else:
                         if autosync_client is None:
                             from app.providers.autosync_provider import AutosyncProvider

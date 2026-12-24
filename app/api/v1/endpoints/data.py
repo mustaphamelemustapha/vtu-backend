@@ -631,6 +631,17 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
                 p_res = simplug.purchase_network_data(net_id, phone, p_plan_id or plan_plan_code, target_ref)
                 tx_provider = "simplug"
 
+            elif p_name == "switch":
+                from app.providers.switch_provider import SwitchProvider
+                sw = SwitchProvider(db=db)
+                p_res = sw.purchase_network_data(
+                    network=network_key,
+                    phone=phone,
+                    plan_id=str(p_plan_id or plan_plan_code),
+                    client_request_id=target_ref,
+                )
+                tx_provider = "switch"
+
             elif p_name == "autosync":
                 autosync = AutosyncProvider()
                 p_res = autosync.purchase_network_data(

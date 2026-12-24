@@ -140,6 +140,9 @@ class Settings(BaseSettings):
     smeplug_api_key: str = ""
     smeplug_network_airtel: int = 2
     smeplug_webhook_secret: str = ""
+    switch_base_url: str = ""
+    switch_api_key: str = ""
+    switch_webhook_secret: str = ""
 
     # Autosync API
     autosync_base_url: str = "https://autosyncng.com/api"

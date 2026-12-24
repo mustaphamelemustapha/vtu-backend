@@ -891,7 +891,16 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
                 boltnet_network_map = {"mtn": 1, "airtel": 2, "glo": 3, "9mobile": 4}
                 net_id = boltnet_network_map.get(network_key, 1)
                 p_res = boltnet.purchase_network_data(net_id, phone, str(target_plan_id), target_ref)
-            elif p_name and p_name not in ("amigo", "clubkonnect", "smeplug", "simplug", "sim", "autosync", "mzdata", "boltnet", "telecom_abode", "telecomabode"):
+            elif p_name == "switch":
+                from app.providers.switch_provider import SwitchProvider
+                sw = SwitchProvider(db=db)
+                p_res = sw.purchase_network_data(
+                    network=network_key,
+                    phone=phone,
+                    plan_id=str(target_plan_id),
+                    client_request_id=target_ref,
+                )
+            elif p_name and p_name not in ("amigo", "clubkonnect", "smeplug", "simplug", "sim", "autosync", "mzdata", "boltnet", "telecom_abode", "telecomabode", "switch"):
                 from app.core.database import SessionLocal
                 import requests
                 _db = SessionLocal()
