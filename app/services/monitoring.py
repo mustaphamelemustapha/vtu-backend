@@ -35,6 +35,27 @@ def _fetch_single_provider_balance(db: Session, prov: IntegrationProvider) -> fl
     base_url = (prov.base_url or "").strip().rstrip("/")
     api_key = (prov.api_key or "").strip()
 
+    if identifier == "switch":
+        from app.core.config import get_settings
+        settings = get_settings()
+        sw_url = base_url or str(getattr(settings, "switch_base_url", "") or "").strip().rstrip("/")
+        sw_key = api_key or str(getattr(settings, "switch_api_key", "") or "").strip()
+        if not sw_url or not sw_key:
+            return "Error: Missing Switch URL or API key"
+        try:
+            resp = requests.get(
+                f"{sw_url}/v1/wallet/balance",
+                headers={"X-API-Key": sw_key, "Accept": "application/json"},
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict) and "balance" in data:
+                    return float(data["balance"])
+            return f"Error: HTTP {resp.status_code}"
+        except Exception as exc:
+            return f"Error: {exc}"
+
     # 0. Paystack
     if identifier in ("paystack", "paystack_transfer"):
         try:
