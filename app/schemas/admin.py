@@ -179,6 +179,10 @@ class DataPlanUpdate(BaseModel):
     cashback_label: Optional[str] = None
     clear_cashback_label: bool = False
     
+    # Primary provider fields
+    provider: Optional[str] = None
+    provider_plan_id: Optional[str] = None
+
     # Fallback provider fields
     fallback_provider: Optional[str] = None
     clear_fallback_provider: bool = False

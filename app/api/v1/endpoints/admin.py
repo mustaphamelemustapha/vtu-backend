@@ -2526,6 +2526,16 @@ def update_data_plan(
         plan.cashback_label = payload.cashback_label
         changes["cashback_label"] = payload.cashback_label
 
+    if payload.provider is not None and payload.provider.strip():
+        clean_provider = payload.provider.strip().lower()
+        plan.provider = clean_provider
+        changes["provider"] = clean_provider
+
+    if payload.provider_plan_id is not None and payload.provider_plan_id.strip():
+        clean_provider_plan_id = payload.provider_plan_id.strip()
+        plan.provider_plan_id = clean_provider_plan_id
+        changes["provider_plan_id"] = clean_provider_plan_id
+
     if payload.clear_fallback_provider:
         if plan.fallback_provider is not None:
             plan.fallback_provider = None
