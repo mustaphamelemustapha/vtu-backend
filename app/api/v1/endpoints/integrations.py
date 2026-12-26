@@ -64,8 +64,47 @@ def get_provider_plans(identifier: str, network: Optional[str] = None, db: Sessi
     clean_identifier = (identifier or "").strip().lower()
     plans = []
 
+    # 0. Central VTU Switch
+    if clean_identifier == "switch":
+        try:
+            from app.core.config import get_settings
+            settings = get_settings()
+            prov_row = db.query(IntegrationProvider).filter(IntegrationProvider.identifier == "switch").first()
+            sw_url = ((prov_row.base_url if prov_row and prov_row.base_url else None) or str(getattr(settings, "switch_base_url", "") or "")).strip().rstrip("/")
+            sw_key = ((prov_row.api_key if prov_row and prov_row.api_key else None) or str(getattr(settings, "switch_api_key", "") or "")).strip()
+            if not sw_url or not sw_key:
+                return {"status": False, "message": "Switch Base URL and API Key are not configured.", "plans": []}
+            params = {"network": network.strip().lower()} if network else {}
+            resp = requests.get(
+                f"{sw_url}/v1/plans",
+                params=params,
+                headers={"X-API-Key": sw_key, "Accept": "application/json"},
+                timeout=15,
+            )
+            if resp.status_code != 200:
+                return {"status": False, "message": f"Switch returned HTTP {resp.status_code}", "plans": []}
+            raw_items = resp.json() if isinstance(resp.json(), list) else []
+            for item in raw_items:
+                nw = str(item.get("network") or "").strip().lower()
+                if network and nw != network.strip().lower():
+                    continue
+                code = str(item.get("plan_code") or "").strip()
+                plans.append({
+                    "network": nw,
+                    "plan_code": code,
+                    "plan_name": item.get("name") or code,
+                    "data_size": item.get("data_size") or item.get("name") or code,
+                    "validity": item.get("validity") or "30 Days",
+                    "price": float(item.get("price") or 0),
+                    "provider": "switch",
+                    "provider_plan_id": code,
+                })
+            return {"status": True, "provider": "switch", "plans": plans}
+        except Exception as e:
+            return {"status": False, "message": f"Failed to fetch Switch plans: {str(e)}", "plans": []}
+
     # 1. SMEPlug
-    if clean_identifier == "smeplug":
+    elif clean_identifier == "smeplug":
         try:
             from app.providers.smeplug_provider import SMEPlugProvider
             sme = SMEPlugProvider(db=db)
