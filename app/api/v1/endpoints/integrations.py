@@ -67,6 +67,7 @@ def get_provider_plans(identifier: str, network: Optional[str] = None, db: Sessi
     # 0. Central VTU Switch
     if clean_identifier == "switch":
         try:
+            import requests
             from app.core.config import get_settings
             settings = get_settings()
             prov_row = db.query(IntegrationProvider).filter(IntegrationProvider.identifier == "switch").first()
