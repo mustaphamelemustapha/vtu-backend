@@ -191,34 +191,6 @@ def get_provider_plans(identifier: str, network: Optional[str] = None, db: Sessi
         except Exception as e:
             return {"status": False, "message": f"Failed to fetch Telecom Abode plans: {str(e)}", "plans": []}
 
-    # 4b. Central VTU Switch
-    elif identifier == "switch":
-        try:
-            from app.core.config import get_settings
-            settings = get_settings()
-            sw_url = (base_url or str(getattr(settings, "switch_base_url", "") or "")).strip().rstrip("/")
-            sw_key = (api_key or str(getattr(settings, "switch_api_key", "") or "")).strip()
-            if not sw_url or not sw_key:
-                return {"status": False, "message": "Switch Base URL and API Key are required."}
-            resp = requests.get(
-                f"{sw_url}/v1/wallet/balance",
-                headers={"X-API-Key": sw_key, "Accept": "application/json"},
-                timeout=10,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                bal = data.get("balance") if isinstance(data, dict) else None
-                _persist_bal(bal)
-                return {
-                    "status": True,
-                    "message": "Connected to Central VTU Switch successfully!",
-                    "balance": float(bal) if bal is not None else None,
-                    "raw_response": data,
-                }
-            return {"status": False, "message": f"Switch returned HTTP {resp.status_code}: {resp.text[:200]}"}
-        except Exception as e:
-            return {"status": False, "message": f"Switch error: {str(e)}"}
-
     # 5. Generic / MELE DATA / Custom Provider
     else:
         prov = db.query(IntegrationProvider).filter(IntegrationProvider.identifier == clean_identifier).first()
