@@ -1728,3 +1728,100 @@ async def switch_webhook(request: Request, db: Session = Depends(get_db)):
         return {"status": "ok", "message": "refunded"}
 
     return {"status": "ok", "message": "pending"}
+
+
+@router.post("/switch/sync-catalog")
+async def switch_sync_catalog(request: Request, db: Session = Depends(get_db)):
+    """Receive HMAC-signed master plan catalog push from Central VTU Switch."""
+    from app.models.data_plan import DataPlan
+
+    raw_body = await request.body()
+    secret = str(getattr(get_settings(), "switch_webhook_secret", "") or "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="SWITCH_WEBHOOK_SECRET not configured")
+
+    sig_header = str(request.headers.get("X-Switch-Signature") or "").strip()
+    expected = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not sig_header or not hmac.compare_digest(sig_header, expected):
+        raise HTTPException(status_code=401, detail="Invalid Switch webhook signature")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    items = payload.get("plans") or []
+    if not isinstance(items, list):
+        raise HTTPException(status_code=400, detail="plans must be a list")
+
+    existing_rows = db.query(DataPlan).all()
+    by_switch_code = {
+        str(r.provider_plan_id or "").strip(): r
+        for r in existing_rows
+        if (r.provider or "").strip().lower() == "switch" and r.provider_plan_id
+    }
+    by_plan_code = {str(r.plan_code or "").strip(): r for r in existing_rows}
+
+    created = 0
+    updated = 0
+    for item in items:
+        code = str(item.get("plan_code") or "").strip()
+        if not code:
+            continue
+        base_price = Decimal(str(item.get("base_price") or "0"))
+        display_price = Decimal(str(item["display_price"])) if item.get("display_price") is not None else None
+        agent_price = Decimal(str(item["agent_price"])) if item.get("agent_price") is not None else None
+        api_price = Decimal(str(item["api_price"])) if item.get("api_price") is not None else None
+        network = str(item.get("network") or "mtn").strip().lower()
+        plan_name = str(item.get("plan_name") or code).strip()
+        data_size = str(item.get("data_size") or plan_name).strip()
+        validity = str(item.get("validity") or "30 Days").strip()
+        data_type = str(item.get("data_type")).strip() if item.get("data_type") else None
+        is_active = bool(item.get("is_active", True))
+
+        existing = by_switch_code.get(code) or by_plan_code.get(code)
+        if existing:
+            existing.network = network
+            existing.plan_name = plan_name
+            existing.data_size = data_size
+            existing.validity = validity
+            if data_type is not None:
+                existing.data_type = data_type
+            existing.base_price = base_price
+            if display_price is not None:
+                existing.display_price = display_price
+            if agent_price is not None:
+                existing.agent_price = agent_price
+            if api_price is not None:
+                existing.api_price = api_price
+            existing.provider = "switch"
+            existing.provider_plan_id = code
+            existing.is_active = is_active
+            updated += 1
+        else:
+            db.add(
+                DataPlan(
+                    network=network,
+                    plan_code=code,
+                    plan_name=plan_name,
+                    data_size=data_size,
+                    validity=validity,
+                    data_type=data_type,
+                    base_price=base_price,
+                    display_price=display_price,
+                    agent_price=agent_price,
+                    api_price=api_price,
+                    provider="switch",
+                    provider_plan_id=code,
+                    is_active=is_active,
+                )
+            )
+            created += 1
+
+    db.commit()
+    return {
+        "status": "ok",
+        "created": created,
+        "updated": updated,
+        "message": f"Synced {created} new, {updated} updated",
+    }
