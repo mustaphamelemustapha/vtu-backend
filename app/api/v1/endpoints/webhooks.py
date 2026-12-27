@@ -1785,8 +1785,7 @@ async def switch_sync_catalog(request: Request, db: Session = Depends(get_db)):
             existing.plan_name = plan_name
             existing.data_size = data_size
             existing.validity = validity
-            if data_type is not None:
-                existing.data_type = data_type
+            existing.data_type = data_type
             existing.base_price = base_price
             if display_price is not None:
                 existing.display_price = display_price
