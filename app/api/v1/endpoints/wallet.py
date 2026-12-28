@@ -1315,7 +1315,8 @@ def paystack_verify(reference: str, user: User = Depends(get_current_user), db: 
     try:
         response = verify_paystack_transaction(reference)
         data = response.get("data", {})
-        if data.get("status") == "success":
+        ps_status = str(data.get("status") or "").strip().lower()
+        if ps_status == "success":
             wallet = get_or_create_wallet(db, transaction.user_id)
             credit_wallet(db, wallet, Decimal(transaction.amount), reference, "Wallet funding via Paystack")
             transaction.status = TransactionStatus.SUCCESS
@@ -1329,9 +1330,43 @@ def paystack_verify(reference: str, user: User = Depends(get_current_user), db: 
                 status=TransactionStatus.SUCCESS,
             )
             return {"status": "success"}
+        if ps_status in ("failed", "abandoned", "reversed"):
+            transaction.status = TransactionStatus.FAILED
+            transaction.failure_reason = f"Checkout {ps_status}"
+            db.commit()
+            return {"status": "failed"}
     except Exception:
         pass
+    from datetime import datetime, timedelta, timezone
+    if transaction.created_at:
+        created = transaction.created_at if transaction.created_at.tzinfo else transaction.created_at.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - created > timedelta(minutes=30):
+            transaction.status = TransactionStatus.FAILED
+            transaction.failure_reason = "Checkout expired / not completed"
+            db.commit()
+            return {"status": "failed"}
     return {"status": "pending"}
+
+
+@router.post("/fund/cancel")
+def cancel_wallet_fund(reference: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Mark an uncompleted pending wallet funding attempt as failed (no wallet credit)."""
+    tx = (
+        db.query(Transaction)
+        .filter(
+            Transaction.reference == reference.strip(),
+            Transaction.user_id == user.id,
+            Transaction.tx_type == TransactionType.WALLET_FUND,
+        )
+        .first()
+    )
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if tx.status == TransactionStatus.PENDING:
+        tx.status = TransactionStatus.FAILED
+        tx.failure_reason = "Cancelled by user before completion"
+        db.commit()
+    return {"status": tx.status.value if hasattr(tx.status, "value") else str(tx.status)}
 
 # --- Backward Compatibility for Webhooks ---
 # Webhooks were moved to webhooks.py, but providers may still have the old /wallet/... URLs configured.

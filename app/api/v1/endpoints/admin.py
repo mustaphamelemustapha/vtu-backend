@@ -1728,6 +1728,37 @@ def _fail_refund_single_reference(*, db: Session, admin_email: str, reference: s
         previous_status = _normalize_status_value(tx.status)
         if previous_status != TransactionStatus.PENDING.value:
             raise HTTPException(status_code=409, detail="Only pending transactions can be failed and refunded.")
+
+        tx_type_val = _normalize_status_value(tx.tx_type)
+        if tx_type_val == TransactionType.WALLET_FUND.value:
+            # Never credit wallet when failing an uncompleted deposit/funding transaction.
+            tx.status = TransactionStatus.FAILED
+            tx.failure_reason = _safe_reason(note)
+            if can_write_audit:
+                db.add(
+                    AdminAuditLog(
+                        admin_email=admin_email,
+                        action="fail_pending_deposit",
+                        target=reference,
+                        details={
+                            "source": source,
+                            "previous_status": previous_status,
+                            "new_status": TransactionStatus.FAILED.value,
+                            "wallet_action": "none_deposit_failed",
+                            "note": note,
+                        },
+                    )
+                )
+            db.commit()
+            return {
+                "status": "ok",
+                "reference": reference,
+                "source": source,
+                "previous_status": previous_status,
+                "new_status": TransactionStatus.FAILED.value,
+                "wallet_action": "none_deposit_failed",
+            }
+
         wallet = get_or_create_wallet(db, tx.user_id)
         refund_ref = f"ADMIN_REFUND_{reference}"
         if len(refund_ref) > 64:
