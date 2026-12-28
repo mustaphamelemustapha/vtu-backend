@@ -1753,6 +1753,8 @@ async def switch_sync_catalog(request: Request, db: Session = Depends(get_db)):
     items = payload.get("plans") or []
     if not isinstance(items, list):
         raise HTTPException(status_code=400, detail="plans must be a list")
+    prune_missing = bool(payload.get("prune_missing", False))
+    scope_network = str(payload.get("network") or "").strip().lower() or None
 
     existing_rows = db.query(DataPlan).all()
     by_switch_code = {
@@ -1764,10 +1766,13 @@ async def switch_sync_catalog(request: Request, db: Session = Depends(get_db)):
 
     created = 0
     updated = 0
+    disabled = 0
+    pushed_codes: set[str] = set()
     for item in items:
         code = str(item.get("plan_code") or "").strip()
         if not code:
             continue
+        pushed_codes.add(code)
         base_price = Decimal(str(item.get("base_price") or "0"))
         display_price = Decimal(str(item["display_price"])) if item.get("display_price") is not None else None
         agent_price = Decimal(str(item["agent_price"])) if item.get("agent_price") is not None else None
@@ -1817,10 +1822,23 @@ async def switch_sync_catalog(request: Request, db: Session = Depends(get_db)):
             )
             created += 1
 
+    if prune_missing:
+        for row in existing_rows:
+            if not row.is_active:
+                continue
+            if scope_network and str(row.network or "").strip().lower() != scope_network:
+                continue
+            row_code = str(row.plan_code or "").strip()
+            row_sw = str(row.provider_plan_id or "").strip() if (row.provider or "").strip().lower() == "switch" else ""
+            if row_code not in pushed_codes and row_sw not in pushed_codes:
+                row.is_active = False
+                disabled += 1
+
     db.commit()
     return {
         "status": "ok",
         "created": created,
         "updated": updated,
-        "message": f"Synced {created} new, {updated} updated",
+        "disabled": disabled,
+        "message": f"Synced {created} new, {updated} updated" + (f", {disabled} disabled" if prune_missing else ""),
     }
