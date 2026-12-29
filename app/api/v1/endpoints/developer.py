@@ -14,6 +14,14 @@ from sqlalchemy import func
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.public_sanitizer import (
+    branded_plan_code,
+    parse_branded_plan_code,
+    redact_vendor_text,
+    resolve_public_network,
+    resolve_public_plan_code,
+    sanitize_public_error,
+)
 from app.models import User, UserRole, Transaction, TransactionStatus, TransactionType, DataPlan, ApiLog
 from app.models.service_transaction import ServiceTransaction
 from app.schemas.developer import (
@@ -373,13 +381,14 @@ def get_data_purchase_status(ref: str, user: User = Depends(get_developer_user),
         elif tx_service.status == TransactionStatus.PENDING.value:
             status_str = "pending"
             
+        safe_net = resolve_public_network(tx_service, db=db)
         return {
             "status": True,
             "message": "Transaction found",
             "data": {
                 "reference": ref,
                 "status": status_str,
-                "network": tx_service.provider,
+                "network": safe_net,
                 "mobile_number": tx_service.customer,
                 "plan": None,
                 "amount_charged": float(tx_service.amount),
@@ -396,6 +405,9 @@ def get_data_purchase_status(ref: str, user: User = Depends(get_developer_user),
         status_str = "delivered"
     elif tx.status == TransactionStatus.PENDING:
         status_str = "pending"
+
+    public_plan = resolve_public_plan_code(db, tx.data_plan_code, network=tx.network)
+    safe_net = resolve_public_network(tx, db=db)
         
     return {
         "status": True,
@@ -403,11 +415,15 @@ def get_data_purchase_status(ref: str, user: User = Depends(get_developer_user),
         "data": {
             "reference": ref,
             "status": status_str,
-            "network": tx.network,
+            "network": safe_net,
             "mobile_number": tx.recipient_phone,
-            "plan": tx.data_plan_code,
+            "plan": public_plan,
             "amount_charged": float(tx.amount),
-            "message": f"Data plan delivered to {tx.recipient_phone} successfully.",
+            "message": (
+                f"Data plan delivered to {tx.recipient_phone} successfully."
+                if status_str == "delivered"
+                else f"Data order for {tx.recipient_phone} is currently {status_str}."
+            ),
             "purchased_at": tx.created_at.isoformat() if tx.created_at else None,
             "queried_at": datetime.now(timezone.utc).isoformat() + "Z",
             "livemode": not getattr(user, "is_test_mode", False),
@@ -444,11 +460,13 @@ def get_support_transaction_status(
         }
         status_str = status_map.get(tx.status, "failed")
 
-        plan_label = tx.data_plan_code
+        plan_label = None
         if tx.data_plan_code:
             plan_obj = db.query(DataPlan).filter(DataPlan.plan_code == tx.data_plan_code).first()
             if plan_obj and plan_obj.plan_name:
-                plan_label = plan_obj.plan_name
+                plan_label = redact_vendor_text(plan_obj.plan_name)
+            else:
+                plan_label = resolve_public_plan_code(db, tx.data_plan_code, network=tx.network)
 
         recipient = tx.recipient_phone or "recipient"
         if status_str == "delivered":
@@ -458,16 +476,18 @@ def get_support_transaction_status(
         elif status_str == "refunded":
             summary = f"Data purchase ({plan_label or 'data'}) for {recipient} failed and was refunded."
         else:
-            reason = f" Reason: {tx.failure_reason}" if tx.failure_reason else ""
+            safe_reason = sanitize_public_error(tx.failure_reason, fallback="") if tx.failure_reason else ""
+            reason = f" Reason: {safe_reason}" if safe_reason else ""
             summary = f"Data purchase ({plan_label or 'data'}) for {recipient} failed.{reason}"
 
+        safe_net = resolve_public_network(tx, db=db)
         return {
             "status": True,
             "message": "Transaction found",
             "data": {
                 "reference": tx.reference,
                 "status": status_str,
-                "network": tx.network,
+                "network": safe_net.lower() if safe_net != "UNKNOWN" else tx.network,
                 "mobile_number": tx.recipient_phone,
                 "plan": plan_label,
                 "amount_charged": float(tx.amount),
@@ -496,7 +516,7 @@ def get_support_transaction_status(
             status_str = "failed"
 
         meta = tx_service.meta if isinstance(tx_service.meta, dict) else {}
-        plan_label = meta.get("plan_name") or tx_service.product_code or tx_service.tx_type
+        plan_label = redact_vendor_text(meta.get("plan_name") or tx_service.product_code or tx_service.tx_type)
         service_label = (tx_service.tx_type or "service").capitalize()
         customer = tx_service.customer or "customer"
 
@@ -507,16 +527,18 @@ def get_support_transaction_status(
         elif status_str == "refunded":
             summary = f"{service_label} purchase of ₦{tx_service.amount} for {customer} failed and was refunded."
         else:
-            reason = f" Reason: {tx_service.failure_reason}" if tx_service.failure_reason else ""
+            safe_reason = sanitize_public_error(tx_service.failure_reason, fallback="") if tx_service.failure_reason else ""
+            reason = f" Reason: {safe_reason}" if safe_reason else ""
             summary = f"{service_label} purchase of ₦{tx_service.amount} for {customer} failed.{reason}"
 
+        safe_net = resolve_public_network(tx_service, db=db)
         return {
             "status": True,
             "message": "Transaction found",
             "data": {
                 "reference": tx_service.reference,
                 "status": status_str,
-                "network": tx_service.provider,
+                "network": safe_net.lower() if safe_net != "UNKNOWN" else tx_service.provider,
                 "mobile_number": tx_service.customer,
                 "plan": plan_label,
                 "amount_charged": float(tx_service.amount),
@@ -649,9 +671,9 @@ def list_data_plans(user: User = Depends(get_developer_user), db: Session = Depe
         price = get_price_for_user(db, plan, user, is_developer=True)
         result.append({
             "plan_id": plan.id,
-            "plan_code": plan.plan_code,
+            "plan_code": branded_plan_code(int(plan.id), plan.network),
             "network": plan.network.upper(),
-            "plan_name": plan.plan_name,
+            "plan_name": redact_vendor_text(plan.plan_name) or "Data Bundle",
             "data_size": plan.data_size,
             "validity": plan.validity,
             "price": float(price)
@@ -686,18 +708,26 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
             }
         }
 
-    # 2. Plan lookup (Support numerical ID, plan_code, provider_plan_id, or suffix code)
+    # 2. Plan lookup (Support branded MD-<NET>-<ID>, numerical ID, or legacy plan_code/suffix)
     network_key = payload.network.strip().lower()
     plan = None
-    try:
-        plan_id_int = int(payload.plan_id)
+    branded_id = parse_branded_plan_code(str(payload.plan_id or payload.plan_code or ""))
+    if branded_id is not None:
         plan = db.query(DataPlan).filter(
-            DataPlan.id == plan_id_int,
+            DataPlan.id == branded_id,
             func.lower(DataPlan.network) == network_key,
             DataPlan.is_active == True
         ).first()
-    except (ValueError, TypeError):
-        pass
+    if not plan:
+        try:
+            plan_id_int = int(payload.plan_id)
+            plan = db.query(DataPlan).filter(
+                DataPlan.id == plan_id_int,
+                func.lower(DataPlan.network) == network_key,
+                DataPlan.is_active == True
+            ).first()
+        except (ValueError, TypeError):
+            pass
 
     plan_code_val = str(payload.plan_id).strip()
     if not plan and plan_code_val:
@@ -1109,7 +1139,13 @@ def developer_buy_data(request: Request, payload: DeveloperDataPurchaseRequest, 
     is_success = final_status in ("success", "pending")
     return {
         "status": is_success,
-        "message": "Transaction processing." if final_status == "pending" else provider_res.get("error") if final_status == "failed" else "Transaction successful",
+        "message": (
+            "Transaction processing."
+            if final_status == "pending"
+            else sanitize_public_error(provider_res.get("error"), fallback="Data purchase failed and your wallet has been refunded.")
+            if final_status == "failed"
+            else "Transaction successful"
+        ),
         "data": {
             "status": final_status,
             "reference": payload.reference.strip(),
@@ -1318,7 +1354,13 @@ def developer_buy_airtime(request: Request, payload: DeveloperAirtimePurchaseReq
     is_success = final_status in ("success", "pending")
     return {
         "status": is_success,
-        "message": "Transaction processing." if final_status == "pending" else provider_res.get("error") if final_status == "failed" else "Transaction successful",
+        "message": (
+            "Transaction processing."
+            if final_status == "pending"
+            else sanitize_public_error(provider_res.get("error"), fallback="Airtime purchase failed and your wallet has been refunded.")
+            if final_status == "failed"
+            else "Transaction successful"
+        ),
         "data": {
             "status": final_status,
             "reference": payload.reference.strip(),

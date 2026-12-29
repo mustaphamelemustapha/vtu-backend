@@ -94,11 +94,12 @@ def test_data_plan_promo_mapping():
         # Verify results
         assert len(results) >= 3
         
-        # Sort results by code for assertions
-        p_map = {p.plan_code: p for p in results}
+        # Match results by numeric plan ID (public plan_code is now branded MD-<NETWORK>-<ID>)
+        p_map = {p.id: p for p in results}
         
         # Check plan1 (No promo)
-        p1 = p_map["mtn-500mb"]
+        p1 = p_map[plan1.id]
+        assert p1.plan_code == f"MD-MTN-{plan1.id}"
         assert p1.price == Decimal("250") # base_price (200) + margin (50)
         assert not p1.promo_active
         assert p1.promo_old_price is None
@@ -106,7 +107,8 @@ def test_data_plan_promo_mapping():
         assert p1.cashback_label is None
 
         # Check plan2 (Explicit promo details)
-        p2 = p_map["mtn-1gb-promo"]
+        p2 = p_map[plan2.id]
+        assert p2.plan_code == f"MD-MTN-{plan2.id}"
         assert p2.price == Decimal("350") # display_price
         assert p2.promo_active
         assert p2.promo_old_price == Decimal("450")
@@ -115,7 +117,8 @@ def test_data_plan_promo_mapping():
         assert p2.cashback_label == "₦15 cashback"
 
         # Check plan3 (Dynamic percent-off calculation)
-        p3 = p_map["mtn-2gb-promo"]
+        p3 = p_map[plan3.id]
+        assert p3.plan_code == f"MD-MTN-{plan3.id}"
         assert p3.price == Decimal("700") # display_price
         assert p3.promo_active
         # old price defaults to standard retail: base_price (800) + margin (50) = 850

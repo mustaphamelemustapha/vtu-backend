@@ -14,6 +14,12 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.config import get_settings
+from app.core.public_sanitizer import (
+    branded_plan_code,
+    parse_branded_plan_code,
+    redact_vendor_text,
+    sanitize_public_error,
+)
 from app.dependencies import get_current_user, get_optional_user, require_admin
 from app.models import User, UserRole, DataPlan, Transaction, TransactionStatus, TransactionType, ApiLog
 from app.schemas.data import DataPlanOut, BuyDataRequest
@@ -356,24 +362,19 @@ def list_data_plans(
                 DataPlanOut(
                     id=int(plan.id),
                     network=str(plan.network or "").strip().lower(),
-                    plan_code=str(plan.plan_code or ""),
-                    plan_name=_clean_plan_label(plan.plan_name or "Data Bundle"),
+                    plan_code=branded_plan_code(int(plan.id), plan.network),
+                    plan_name=redact_vendor_text(_clean_plan_label(plan.plan_name or "Data Bundle")) or "Data Bundle",
                     data_size=str(plan.data_size or "—"),
                     validity=str(plan.validity or "30 Days"),
                     price=price,
-                    base_price=Decimal(str(plan.base_price)) if getattr(plan, "base_price", None) is not None else None,
                     promo_active=promo_active,
                     promo_old_price=Decimal(str(promo_old_price)) if promo_old_price is not None else None,
                     promo_label=str(promo_label) if promo_label is not None else None,
                     promo_remaining=promo_remaining,
                     promo_limit=promo_limit,
-                    provider=str(plan.provider) if plan.provider else None,
-                    provider_plan_id=str(plan.provider_plan_id) if plan.provider_plan_id else None,
                     cashback_amount=Decimal(str(cashback_amount)) if cashback_amount is not None else None,
                     cashback_label=str(cashback_label) if cashback_label is not None else None,
                     data_type=str(getattr(plan, "data_type", None)) if getattr(plan, "data_type", None) else None,
-                    api_price=Decimal(str(plan.api_price)) if getattr(plan, "api_price", None) is not None else None,
-                    agent_price=Decimal(str(plan.agent_price)) if getattr(plan, "agent_price", None) is not None else None,
                 )
             )
         except Exception as ser_err:
@@ -404,7 +405,10 @@ def buy_data(request: Request, payload: BuyDataRequest, user: User = Depends(get
         import traceback
         err_detail = "".join(traceback.format_exception(type(e), e, e.__traceback__))
         logger.error(f"FATAL BUY_DATA CRASH: {err_detail}")
-        raise HTTPException(status_code=500, detail=f"FATAL: {str(e)}\n\n{err_detail}")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to process data purchase right now. Please try again shortly.",
+        )
 
 def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Session):
     plan_code_input = str(payload.plan_code or "").strip()
@@ -412,12 +416,23 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
     phone = str(payload.phone_number or "").strip()
     if not phone:
         raise HTTPException(status_code=400, detail="Recipient phone number is required.")
-    
-    plan_query = db.query(DataPlan).filter(DataPlan.plan_code == plan_code_input, DataPlan.is_active == True)
-    if payload_network:
-        plan_query = plan_query.filter(func.lower(DataPlan.network) == payload_network)
-    plan = plan_query.first()
-    
+
+    # 1. Preferred: branded client code `MD-<NETWORK>-<ID>`
+    plan = None
+    parsed_branded_id = parse_branded_plan_code(plan_code_input)
+    if parsed_branded_id is not None:
+        id_query = db.query(DataPlan).filter(DataPlan.id == parsed_branded_id, DataPlan.is_active == True)
+        if payload_network:
+            id_query = id_query.filter(func.lower(DataPlan.network) == payload_network)
+        plan = id_query.first()
+
+    # 2. Legacy exact `plan_code` fallback for cached/in-flight app sessions
+    if not plan:
+        plan_query = db.query(DataPlan).filter(DataPlan.plan_code == plan_code_input, DataPlan.is_active == True)
+        if payload_network:
+            plan_query = plan_query.filter(func.lower(DataPlan.network) == payload_network)
+        plan = plan_query.first()
+
     if not plan and ":" not in plan_code_input and plan_code_input:
         suffix_query = (
             db.query(DataPlan)
@@ -432,8 +447,12 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
     reference = _client_request_reference("DATA", user.id, getattr(payload, "client_request_id", None)) or f"DATA-{int(time.time())}-{secrets.token_hex(4)}".upper()
 
     if not plan:
-        inactive_plan = db.query(DataPlan).filter(DataPlan.plan_code == plan_code_input).first()
-        reason = f"Data plan '{plan_code_input}' is currently deactivated" if inactive_plan else f"Unknown or invalid plan code '{plan_code_input}'"
+        inactive_plan = (
+            db.query(DataPlan).filter(DataPlan.id == parsed_branded_id).first()
+            if parsed_branded_id is not None
+            else db.query(DataPlan).filter(DataPlan.plan_code == plan_code_input).first()
+        )
+        reason = "Selected data plan is currently unavailable" if inactive_plan else "Selected data plan not found"
         try:
             failed_tx = Transaction(
                 user_id=user.id,
@@ -450,7 +469,7 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
             db.commit()
         except Exception:
             db.rollback()
-        raise HTTPException(status_code=404, detail=f"Active data plan not found: {reason}")
+        raise HTTPException(status_code=404, detail="Selected data plan not found or unavailable.")
 
     try:
         enforce_purchase_limits(db, user_id=user.id, amount=Decimal(str(plan.base_price)), tx_type="data")
@@ -592,6 +611,7 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
     user_id = user.id
     fcm_token = user.fcm_token
     
+    plan_id = int(plan.id)
     plan_network = str(plan.network or "").lower()
     plan_provider = str(plan.provider or "").strip().lower()
     plan_provider_plan_id = plan.provider_plan_id
@@ -1090,11 +1110,19 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
                         up.used_at = datetime.now(timezone.utc)
                 db2.commit()
 
+        public_msg = (
+            sanitize_public_error(provider_res.get("error"), fallback="Data purchase failed and your wallet has been refunded.")
+            if final_status == "failed"
+            else "Transaction successful"
+            if final_status == "success"
+            else "Transaction is processing"
+        )
         return {
             "status": final_status,
-            "message": provider_res.get("error") if final_status == "failed" else "Transaction successful" if final_status == "success" else "Transaction is processing",
+            "message": public_msg,
             "reference": reference,
-            "provider_reference": transaction.external_reference
+            "plan_code": branded_plan_code(plan_id, plan_network),
+            "network": str(plan_network or "").upper(),
         }
     finally:
         db2.close()

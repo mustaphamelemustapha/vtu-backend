@@ -4,6 +4,8 @@ from typing import Optional
 
 
 class DataPlanOut(BaseModel):
+    """Strict public/retail data plan DTO — NEVER exposes base_price, provider, or provider_plan_id."""
+
     id: int
     network: str
     plan_code: str
@@ -11,17 +13,12 @@ class DataPlanOut(BaseModel):
     data_size: Optional[str] = "—"
     validity: Optional[str] = "30 Days"
     price: Decimal
-    base_price: Optional[Decimal] = None
     promo_active: bool = False
     promo_old_price: Optional[Decimal] = None
     promo_label: Optional[str] = None
     promo_remaining: Optional[int] = None
     promo_limit: Optional[int] = None
-    provider: Optional[str] = None
-    provider_plan_id: Optional[str] = None
     data_type: Optional[str] = None
-    api_price: Optional[Decimal] = None
-    agent_price: Optional[Decimal] = None
     cashback_amount: Optional[Decimal] = None
     cashback_label: Optional[str] = None
 

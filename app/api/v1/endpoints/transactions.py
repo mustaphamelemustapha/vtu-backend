@@ -4,6 +4,13 @@ from sqlalchemy import inspect
 import logging
 import re
 from app.core.database import get_db
+from app.core.public_sanitizer import (
+    redact_vendor_text,
+    resolve_public_network,
+    resolve_public_plan_code,
+    sanitize_public_error,
+    sanitize_public_meta,
+)
 from app.dependencies import get_current_user
 from app.models import User, Transaction, ServiceTransaction, TransactionDispute, DisputeStatus, WalletLedger, Wallet
 from app.schemas.transaction import TransactionOut, TransactionReportOut, TransactionReportRequest
@@ -180,31 +187,36 @@ def list_transactions(limit: int = 50, user: User = Depends(get_current_user), d
                 "id": tx.id,
                 "created_at": tx.created_at,
                 "reference": tx.reference,
-                "network": tx.network,
-                "data_plan_code": tx.data_plan_code,
+                "network": resolve_public_network(tx, db=db) if tx.network else tx.network,
+                "data_plan_code": resolve_public_plan_code(db, tx.data_plan_code, network=tx.network),
                 "amount": tx.amount,
                 "status": tx.status,
                 "tx_type": tx_type_val,
-                "external_reference": tx.external_reference,
-                "failure_reason": tx.failure_reason,
-                "meta": meta,
+                "external_reference": None,
+                "failure_reason": (
+                    tx.failure_reason
+                    if tx_type_val in ("admin_credit", "admin_debit", "agent_reward")
+                    else (sanitize_public_error(tx.failure_reason) if tx.failure_reason else None)
+                ),
+                "meta": sanitize_public_meta(meta),
                 "has_open_report": tx.reference in open_report_refs,
             }
         )
     for tx in extra:
+        safe_net = resolve_public_network(tx, db=db)
         items.append(
             {
                 "id": tx.id,
                 "created_at": tx.created_at,
                 "reference": tx.reference,
-                "network": tx.provider,
-                "data_plan_code": tx.product_code,
+                "network": safe_net.lower() if safe_net != "UNKNOWN" else None,
+                "data_plan_code": redact_vendor_text(tx.product_code),
                 "amount": tx.amount,
                 "status": tx.status,
                 "tx_type": tx.tx_type,
-                "external_reference": tx.external_reference,
-                "failure_reason": tx.failure_reason,
-                "meta": tx.meta,
+                "external_reference": None,
+                "failure_reason": sanitize_public_error(tx.failure_reason) if tx.failure_reason else None,
+                "meta": sanitize_public_meta(tx.meta),
                 "has_open_report": tx.reference in open_report_refs,
             }
         )

@@ -6,6 +6,7 @@ import asyncio
 import httpx
 from typing import Dict, Any, Union
 from datetime import datetime, timezone
+from app.core.public_sanitizer import resolve_public_network
 from app.models.user import User
 from app.models.transaction import Transaction
 from app.models.service_transaction import ServiceTransaction
@@ -29,7 +30,11 @@ async def _send_webhook_async(url: str, payload: Dict[str, Any], signature: str)
     except Exception as e:
         logger.error(f"Failed to send outbound webhook to {url}: {e}")
 
-def dispatch_developer_webhook(transaction: Union[Transaction, ServiceTransaction], user: User):
+def dispatch_developer_webhook(
+    transaction: Union[Transaction, ServiceTransaction],
+    user: User,
+    db: Any = None,
+):
     """
     Dispatches a webhook to the developer's configured webhook_url 
     when a transaction status updates.
@@ -50,6 +55,9 @@ def dispatch_developer_webhook(transaction: Union[Transaction, ServiceTransactio
     if original_ref.startswith(prefix):
         original_ref = original_ref[len(prefix):]
 
+    # Resolve consumer-facing network safely — NEVER emit an upstream aggregator name.
+    public_network = resolve_public_network(transaction, db=db)
+
     # Build the payload
     payload = {
         "event": "transaction.updated",
@@ -57,7 +65,7 @@ def dispatch_developer_webhook(transaction: Union[Transaction, ServiceTransactio
             "reference": original_ref,
             "status": "delivered" if status_str == "success" else "failed",
             "amount": float(transaction.amount),
-            "network": transaction.provider or getattr(transaction, "network", None),
+            "network": public_network,
             "mobile_number": getattr(transaction, "recipient_phone", None) or getattr(transaction, "customer", None),
             "timestamp": datetime.now(timezone.utc).isoformat() + "Z"
         }
