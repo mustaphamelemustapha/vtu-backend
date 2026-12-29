@@ -265,10 +265,13 @@ def list_data_plans(
         getattr(user, "email", "guest"), all_count, len(plans), breakdown
     )
 
-    is_developer_request = (
-        bool(for_developer) or
-        (role and str(role).strip().lower() in ("developer", "api", "reseller_api")) or
-        (user and (getattr(user, "is_developer", False) or str(getattr(user, "role", "")).lower() in ("developer", "api")))
+    # Channel-based pricing preview:
+    # ONLY return api_price when explicitly requested for read-only docs preview
+    # (?role=developer or ?for_developer=true). Never drop an API-enabled user
+    # to api_price inside the retail app/web catalog.
+    is_developer_preview = (
+        bool(for_developer)
+        or (role is not None and str(role).strip().lower() in ("developer", "api", "reseller_api"))
     )
 
     promo_snapshot = {"active": False, "remaining": 0, "limit": 0, "price": Decimal("250")}
@@ -314,33 +317,31 @@ def list_data_plans(
     priced = []
     for plan in plans:
         try:
-            if plan.id in user_overrides:
-                price = user_overrides[plan.id]
+            # 1. Calculate channel-appropriate price safely
+            display = getattr(plan, "display_price", None)
+            agent_price = getattr(plan, "agent_price", None)
+            base = Decimal(str(plan.base_price if plan.base_price is not None else "0"))
+            role_val = getattr(pricing_role, "value", str(pricing_role)).lower() if pricing_role is not None else ""
+
+            if is_developer_preview and getattr(plan, "api_price", None) is not None:
+                price = Decimal(str(plan.api_price))
+            elif role_val in ("reseller", "agent") and agent_price is not None:
+                price = Decimal(str(agent_price))
+            elif display is not None:
+                price = Decimal(str(display))
             else:
-                # 1. Calculate price safely
-                display = getattr(plan, "display_price", None)
-                agent_price = getattr(plan, "agent_price", None)
-                base = Decimal(str(plan.base_price if plan.base_price is not None else "0"))
-                
-                if is_developer_request and getattr(plan, "api_price", None) is not None:
-                    price = Decimal(str(plan.api_price))
-                elif pricing_role is not None and str(pricing_role).lower() in ("reseller", "agent") and agent_price is not None:
-                    price = Decimal(str(agent_price))
-                elif display is not None:
-                    price = Decimal(str(display))
+                rule = rule_map.get(str(plan.network or "").strip().lower())
+                margin = Decimal("0")
+                if rule and getattr(rule, "margin", None) is not None:
+                    try:
+                        margin = Decimal(str(rule.margin))
+                    except Exception:
+                        margin = Decimal("0")
+                margin_type = str(getattr(rule, "margin_type", None) or "fixed").strip().lower()
+                if margin_type == "percentage":
+                    price = base + (base * margin / Decimal("100"))
                 else:
-                    rule = rule_map.get(str(plan.network or "").strip().lower())
-                    margin = Decimal("0")
-                    if rule and getattr(rule, "margin", None) is not None:
-                        try:
-                            margin = Decimal(str(rule.margin))
-                        except Exception:
-                            margin = Decimal("0")
-                    margin_type = str(getattr(rule, "margin_type", None) or "fixed").strip().lower()
-                    if margin_type == "percentage":
-                        price = base + (base * margin / Decimal("100"))
-                    else:
-                        price = base + margin
+                    price = base + margin
         except Exception as price_err:
             logger.warning("Pricing calculation error for plan %s: %s", plan.id, price_err)
             price = Decimal(str(getattr(plan, "display_price", None) or getattr(plan, "base_price", None) or "0"))
@@ -493,7 +494,8 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
             db.rollback()
         raise
     
-    price = get_price_for_user(db, plan, user)
+    # Channel-based pricing: JWT app/web purchases NEVER charge api_price or API-only overrides.
+    price = get_price_for_user(db, plan, user, is_developer=False)
     
     # Apply promo discount if provided
     user_promo = None
@@ -562,7 +564,8 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
             "status": existing.status.value if hasattr(existing.status, "value") else str(existing.status),
             "message": "Duplicate request: returning existing transaction",
             "reference": existing.reference,
-            "provider_reference": existing.external_reference or "",
+            "plan_code": branded_plan_code(int(plan.id), plan.network),
+            "network": str(plan.network or "").upper(),
         }
 
     # 1. DEBIT WALLET (and reserve/mark promo USED atomically to prevent double-use)
@@ -1128,7 +1131,7 @@ def _buy_data_impl(request: Request, payload: BuyDataRequest, user: User, db: Se
         db2.close()
 
 
-@router.post("/sync", dependencies=[Depends(require_admin)])
+@router.post("/sync", dependencies=[Depends(require_admin)], include_in_schema=False)
 def sync_data_plans(db: Session = Depends(get_db)):
     """
     Manually trigger a sync from all providers in an unambiguous way.

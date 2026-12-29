@@ -4,7 +4,7 @@ from typing import Optional
 
 
 class DataPlanOut(BaseModel):
-    """Strict public/retail data plan DTO — NEVER exposes base_price, provider, or provider_plan_id."""
+    """Strict public/retail data plan DTO."""
 
     id: int
     network: str

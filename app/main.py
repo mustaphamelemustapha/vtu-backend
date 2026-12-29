@@ -200,7 +200,7 @@ app.include_router(api_router, prefix=settings.api_v1_prefix)
 
 from app.api.v1.endpoints import developer as dev_ep, webhooks as wh_ep
 app.include_router(dev_ep.router, prefix="/developer", tags=["developer_compat"])
-app.include_router(wh_ep.router, prefix="/webhooks", tags=["webhooks_compat"])
+app.include_router(wh_ep.router, prefix="/webhooks", tags=["webhooks_compat"], include_in_schema=False)
 
 
 def _bootstrap_admins() -> None:

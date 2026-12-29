@@ -304,7 +304,7 @@ SANDBOX_BALANCES = {}
 @router.get("/user/")
 @router.get("/balance")
 @router.get("/balance/")
-def get_wallet_balance_amigo_style(user: User = Depends(get_developer_user), db: Session = Depends(get_db)):
+def get_developer_wallet_summary(user: User = Depends(get_developer_user), db: Session = Depends(get_db)):
     is_test = getattr(user, "is_test_mode", False)
     if is_test:
         bal = SANDBOX_BALANCES.get(user.id, 1000000.0)

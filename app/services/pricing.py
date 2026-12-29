@@ -63,24 +63,28 @@ def apply_margin(base_price: Decimal, margin: Decimal, margin_type: str) -> Deci
 
 
 def get_price_for_user(db: Session, plan: DataPlan, role: Any, is_developer: bool = False) -> Decimal:
-    # 0. Check custom per-user pricing override first (takes highest precedence)
-    user_id = getattr(role, "id", None)
-    if user_id is None and isinstance(role, int):
-        user_id = role
-    if user_id:
-        try:
-            from app.models.user_pricing_override import UserPricingOverride
-            override = db.query(UserPricingOverride).filter(
-                UserPricingOverride.user_id == user_id,
-                UserPricingOverride.data_plan_id == plan.id
-            ).first()
-            if override:
-                return Decimal(str(override.custom_price))
-        except Exception:
-            pass
+    # Channel-based pricing:
+    # - `is_developer=True` ONLY for programmatic X-API-Key requests (`/api/v1/developer/*`):
+    #     user_overrides -> api_price -> agent_price (if agent) -> display_price -> base + margin.
+    # - `is_developer=False` for manual JWT app/web purchases (`/api/v1/data/purchase`):
+    #     NEVER apply api_price or API-only user_overrides even if user.is_developer=True.
+    #     Strictly agent_price (if UserRole.AGENT) -> display_price -> base + margin.
+    if is_developer:
+        user_id = getattr(role, "id", None)
+        if user_id is None and isinstance(role, int):
+            user_id = role
+        if user_id:
+            try:
+                from app.models.user_pricing_override import UserPricingOverride
+                override = db.query(UserPricingOverride).filter(
+                    UserPricingOverride.user_id == user_id,
+                    UserPricingOverride.data_plan_id == plan.id
+                ).first()
+                if override:
+                    return Decimal(str(override.custom_price))
+            except Exception:
+                pass
 
-    # 1. Check if user is accessing as an API developer, or has developer flag
-    if is_developer or getattr(role, "is_developer", False) or str(getattr(role, "role", role)).lower() in ("developer", "api"):
         api_price = getattr(plan, "api_price", None)
         if api_price is not None:
             try:

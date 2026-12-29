@@ -89,6 +89,13 @@ def test_openapi_schema_hides_cost_and_provider_fields_on_public_and_developer_r
     )
     assert "DataPlanOut" in json.dumps(plans_ref)
 
+    # Verify ALL public OpenAPI paths/schemas (admin & webhooks excluded via include_in_schema=False)
+    # contain zero upstream vendor tokens or internal cost keys.
+    for path in schema.get("paths", {}):
+        assert not path.startswith("/api/v1/admin"), f"Admin router leaked into public OpenAPI schema: {path}"
+        assert "/webhooks" not in path, f"Webhook route leaked into public OpenAPI schema: {path}"
+    _assert_no_leaks(schema, context="full public /openapi.json")
+
     # Verify all /api/v1/developer/* response schemas do not expose internal cost/provider keys.
     for path, methods in schema.get("paths", {}).items():
         if not path.startswith("/api/v1/developer"):
@@ -406,5 +413,174 @@ def test_end_to_end_public_retail_developer_and_support_endpoints_have_no_leaks(
             _assert_no_leaks(r_dev_fail.json(), context="POST /api/v1/developer/data/purchase fail")
 
         assert plan_id > 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_channel_based_pricing_strictly_isolates_api_price_to_x_api_key():
+    from app.models.user_pricing_override import UserPricingOverride
+
+    SessionLocal = _make_sqlite_db()
+
+    def override_get_db():
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    client = TestClient(app)
+
+    try:
+        db = SessionLocal()
+        normal_dev_secret = "mele_live_chan_normal_123456"
+        agent_dev_secret = "mele_live_chan_agent_123456"
+
+        normal_dev = User(
+            email="chan_normal@meledata.ng",
+            full_name="Normal With API",
+            hashed_password="mock",
+            role=UserRole.USER,
+            referral_code="CHANN01",
+            is_active=True,
+            is_developer=True,
+            developer_status="approved",
+            api_public_key="mele_pub_chan_normal_123456",
+            api_secret_key_hash=hashlib.sha256(normal_dev_secret.encode("utf-8")).hexdigest(),
+        )
+        agent_dev = User(
+            email="chan_agent@meledata.ng",
+            full_name="Agent With API",
+            hashed_password="mock",
+            role=UserRole.AGENT,
+            referral_code="CHANA01",
+            is_active=True,
+            is_developer=True,
+            developer_status="approved",
+            api_public_key="mele_pub_chan_agent_123456",
+            api_secret_key_hash=hashlib.sha256(agent_dev_secret.encode("utf-8")).hexdigest(),
+        )
+        db.add_all([normal_dev, agent_dev])
+        db.commit()
+        db.refresh(normal_dev)
+        db.refresh(agent_dev)
+
+        w_normal = get_or_create_wallet(db, normal_dev.id)
+        w_normal.balance = Decimal("5000.00")
+        w_agent = get_or_create_wallet(db, agent_dev.id)
+        w_agent.balance = Decimal("5000.00")
+
+        plan = DataPlan(
+            network="mtn",
+            plan_code="smeplug:mtn:555",
+            plan_name="MTN 1GB Channel Test",
+            data_size="1GB",
+            validity="30 Days",
+            base_price=Decimal("400.00"),
+            display_price=Decimal("500.00"),
+            agent_price=Decimal("470.00"),
+            api_price=Decimal("450.00"),
+            provider="smeplug",
+            provider_plan_id="555",
+            is_active=True,
+        )
+        db.add(plan)
+        db.commit()
+        db.refresh(plan)
+
+        # Give normal_dev an API-only custom override — MUST NOT apply on JWT app/web channel!
+        db.add(
+            UserPricingOverride(
+                user_id=normal_dev.id,
+                data_plan_id=plan.id,
+                custom_price=Decimal("430.00"),
+            )
+        )
+        db.commit()
+
+        branded = branded_plan_code(plan.id, plan.network)
+        normal_jwt = {"Authorization": f"Bearer {create_access_token(str(normal_dev.id), normal_dev.role.value)}"}
+        agent_jwt = {"Authorization": f"Bearer {create_access_token(str(agent_dev.id), agent_dev.role.value)}"}
+        normal_api = {"X-API-Key": normal_dev_secret}
+        agent_api = {"X-API-Key": agent_dev_secret}
+        normal_id = normal_dev.id
+        agent_id = agent_dev.id
+        plan_id = plan.id
+        db.close()
+
+        # (a) API-enabled normal user sees RETAIL price in app/web, API price on docs preview & X-API-Key.
+        assert Decimal(str(client.get("/api/v1/data/plans", headers=normal_jwt).json()[0]["price"])) == Decimal("500.00")
+        assert Decimal(str(client.get("/api/v1/data/plans?role=developer", headers=normal_jwt).json()[0]["price"])) == Decimal("450.00")
+        assert Decimal(str(client.get("/api/v1/developer/data/plans", headers=normal_api).json()["data"]["plans"][0]["price"])) == Decimal("430.00")
+
+        # (b) API-enabled agent sees AGENT price in app/web, API price via X-API-Key.
+        assert Decimal(str(client.get("/api/v1/data/plans", headers=agent_jwt).json()[0]["price"])) == Decimal("470.00")
+        assert Decimal(str(client.get("/api/v1/developer/data/plans", headers=agent_api).json()["data"]["plans"][0]["price"])) == Decimal("450.00")
+
+        with (
+            patch("app.core.database.SessionLocal", SessionLocal),
+            patch(
+                "app.api.v1.endpoints.data.SMEPlugProvider.purchase_network_data",
+                return_value={"status": "success", "provider_reference": "OK_1"},
+            ),
+            patch(
+                "app.api.v1.endpoints.developer.SMEPlugProvider.purchase_network_data",
+                return_value={"status": "success", "provider_reference": "OK_2"},
+            ),
+        ):
+            # (c) Spoofing ?role=developer on POST /api/v1/data/purchase MUST still charge retail 500.00!
+            r_spoof = client.post(
+                "/api/v1/data/purchase?role=developer&for_developer=true",
+                json={"plan_code": branded, "phone_number": "08012345678", "network": "mtn", "client_request_id": "SPOOF_1"},
+                headers=normal_jwt,
+            )
+            assert r_spoof.status_code == 200
+
+            # App purchase for agent charges agent_price 470.00!
+            r_agent_app = client.post(
+                "/api/v1/data/purchase?role=developer",
+                json={"plan_code": branded, "phone_number": "08012345678", "network": "mtn", "client_request_id": "AG_APP_1"},
+                headers=agent_jwt,
+            )
+            assert r_agent_app.status_code == 200
+
+            # X-API-Key purchases charge api_price / API override (430.00 for normal_dev, 450.00 for agent_dev).
+            r_normal_api = client.post(
+                "/api/v1/developer/data/purchase",
+                json={"plan_id": plan_id, "phone_number": "08012345678", "network": "MTN", "reference": "API_N1"},
+                headers=normal_api,
+            )
+            assert r_normal_api.status_code == 200
+            assert Decimal(str(r_normal_api.json()["data"]["amount"])) == Decimal("430.00")
+
+            r_agent_api = client.post(
+                "/api/v1/developer/data/purchase",
+                json={"plan_id": plan_id, "phone_number": "08012345678", "network": "MTN", "reference": "API_A1"},
+                headers=agent_api,
+            )
+            assert r_agent_api.status_code == 200
+            assert Decimal(str(r_agent_api.json()["data"]["amount"])) == Decimal("450.00")
+
+        # Verify actual debited Transaction.amount rows + wallet balances directly in DB.
+        db_check = SessionLocal()
+        try:
+            tx_by_ref = {t.reference: Decimal(str(t.amount)) for t in db_check.query(Transaction).all()}
+            assert tx_by_ref[f"DEV_{normal_id}_API_N1"] == Decimal("430.00")
+            assert tx_by_ref[f"DEV_{agent_id}_API_A1"] == Decimal("450.00")
+            # Confirm app purchases recorded retail 500.00 (normal_dev spoof blocked) & agent 470.00
+            app_amounts = sorted(
+                amt for ref, amt in tx_by_ref.items() if ref.startswith("DATA_")
+            )
+            assert app_amounts == [Decimal("470.00"), Decimal("500.00")]
+
+            wn = get_or_create_wallet(db_check, normal_id)
+            wa = get_or_create_wallet(db_check, agent_id)
+            # normal_dev: 5000 - 500 (app spoof blocked) - 430 (API override) = 4070.00
+            assert Decimal(str(wn.balance)) == Decimal("4070.00")
+            # agent_dev: 5000 - 470 (agent app) - 450 (API price) + 9.40 (2% agent app commission) = 4089.40
+            assert Decimal(str(wa.balance)) == Decimal("4089.40")
+        finally:
+            db_check.close()
     finally:
         app.dependency_overrides.clear()
