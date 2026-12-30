@@ -66,5 +66,5 @@ def decode_token(token: str) -> dict:
 
     if last_sig_err:
         raise last_sig_err
-    return jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+    raise jwt.InvalidTokenError("JWT secret key is not configured")
 
