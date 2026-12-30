@@ -473,16 +473,29 @@ def get_bank_transfer_accounts(request: Request = None, user: User = Depends(get
                     existing_bank_codes.add("9PSB")
                 if "SAFEHAVEN" in b_id or "SAFEHAVEN" in b_nm or "SAFE HAVEN" in b_nm:
                     existing_bank_codes.add("SAFEHAVEN")
+                if "PALMPAY" in b_id or "PALMPAY" in b_nm:
+                    existing_bank_codes.add("PALMPAY")
 
         first = (user.full_name or "").strip().split(" ")[0] or "Mele"
         last = " ".join((user.full_name or "").strip().split(" ")[1:]) or first
+        default_bvn = str(getattr(settings, "billstack_default_bvn", "") or "").strip()
+        default_nin = str(getattr(settings, "billstack_default_nin", "") or "").strip()
         target_banks = ["9PSB", "SAFEHAVEN"]
+        if default_bvn or default_nin:
+            target_banks.append("PALMPAY")
 
         for target_bank in target_banks:
             if target_bank in existing_bank_codes:
                 continue
+            if target_bank == "PALMPAY" and (default_bvn or default_nin):
+                try:
+                    upgrade_billstack_kyc(email=user.email, bvn=(default_bvn or default_nin), nin=(default_nin or None))
+                except Exception as kyc_exc:
+                    logger.warning("Billstack auto-PALMPAY KYC upgrade note: %s", kyc_exc)
             try:
                 bank_slug = target_bank.lower()
+                id_type = ("bvn" if default_bvn else "nin") if target_bank == "PALMPAY" else None
+                id_number = (default_bvn or default_nin) if target_bank == "PALMPAY" else None
                 resp = generate_billstack_virtual_account(
                     email=user.email,
                     reference=f"{account_reference}_billstack_{bank_slug}_{secrets.token_hex(4)}",
@@ -490,6 +503,8 @@ def get_bank_transfer_accounts(request: Request = None, user: User = Depends(get
                     first_name=first,
                     last_name=last,
                     bank=target_bank,
+                    id_type=id_type,
+                    id_number=id_number,
                 )
                 if resp.get("status") is True:
                     data = resp.get("data", {})
@@ -909,23 +924,25 @@ def create_bank_transfer_accounts(request: Request, payload: CreateBankTransferA
 
         first = (user.full_name or "").strip().split(" ")[0] or "Mele"
         last = " ".join((user.full_name or "").strip().split(" ")[1:]) or first
+        eff_bvn = bvn or str(getattr(settings, "billstack_default_bvn", "") or "").strip()
+        eff_nin = nin or str(getattr(settings, "billstack_default_nin", "") or "").strip()
         target_banks = ["9PSB", "SAFEHAVEN"]
-        if bvn or nin:
+        if eff_bvn or eff_nin:
             target_banks.append("PALMPAY")
 
         for target_bank in target_banks:
             if target_bank in existing_bank_codes:
                 continue
             # Bind KYC on Billstack right before generating PALMPAY (after 9PSB/SAFEHAVEN exist for this email)
-            if target_bank == "PALMPAY" and (bvn or nin):
+            if target_bank == "PALMPAY" and (eff_bvn or eff_nin):
                 try:
-                    upgrade_billstack_kyc(email=user.email, bvn=(bvn or nin), nin=nin)
+                    upgrade_billstack_kyc(email=user.email, bvn=(eff_bvn or eff_nin), nin=(eff_nin or None))
                 except Exception as kyc_exc:
                     logger.warning("Billstack pre-PALMPAY KYC upgrade note: %s", kyc_exc)
             try:
                 bank_slug = target_bank.lower()
-                id_type = ("bvn" if bvn else "nin") if target_bank == "PALMPAY" else None
-                id_number = (bvn or nin) if target_bank == "PALMPAY" else None
+                id_type = ("bvn" if eff_bvn else "nin") if target_bank == "PALMPAY" else None
+                id_number = (eff_bvn or eff_nin) if target_bank == "PALMPAY" else None
                 resp = generate_billstack_virtual_account(
                     email=user.email,
                     reference=f"{account_reference}_billstack_{bank_slug}_{secrets.token_hex(4)}",

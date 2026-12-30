@@ -82,6 +82,8 @@ class Settings(BaseSettings):
     billstack_webhook_secret: str = ""
     billstack_enabled: bool = False
     billstack_preferred_bank: str = "9PSB"
+    billstack_default_nin: str = ""
+    billstack_default_bvn: str = ""
 
     # Aspfiy
     aspfiy_secret_key: str = ""
