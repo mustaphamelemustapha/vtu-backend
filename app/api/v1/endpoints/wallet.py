@@ -1316,7 +1316,12 @@ def monnify_init(request: Request, payload: FundWalletRequest, user: User = Depe
 
 @router.get("/paystack/verify")
 def paystack_verify(reference: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    transaction = db.query(Transaction).filter(Transaction.reference == reference, Transaction.user_id == user.id).first()
+    transaction = (
+        db.query(Transaction)
+        .filter(Transaction.reference == reference, Transaction.user_id == user.id)
+        .with_for_update()
+        .first()
+    )
     if not transaction:
         raise HTTPException(status_code=404, detail="Transaction not found")
     if transaction.status == TransactionStatus.SUCCESS:
@@ -1367,7 +1372,7 @@ def paystack_verify(reference: str, user: User = Depends(get_current_user), db: 
 
 @router.post("/fund/cancel")
 def cancel_wallet_fund(reference: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Mark an uncompleted pending wallet funding attempt as failed (no wallet credit)."""
+    """Verify with Paystack before marking a cancelled checkout as failed (never fail a paid deposit)."""
     tx = (
         db.query(Transaction)
         .filter(
@@ -1375,11 +1380,40 @@ def cancel_wallet_fund(reference: str, user: User = Depends(get_current_user), d
             Transaction.user_id == user.id,
             Transaction.tx_type == TransactionType.WALLET_FUND,
         )
+        .with_for_update()
         .first()
     )
     if not tx:
         raise HTTPException(status_code=404, detail="Transaction not found")
     if tx.status == TransactionStatus.PENDING:
+        from app.services.paystack import PaystackError
+        try:
+            resp = verify_paystack_transaction(tx.reference)
+            data = resp.get("data") or {}
+            ps_status = str(data.get("status") or "").strip().lower()
+            if ps_status == "success":
+                wallet = get_or_create_wallet(db, tx.user_id, commit=False)
+                credit_wallet(db, wallet, Decimal(tx.amount), tx.reference, "Wallet funding via Paystack", commit=False)
+                tx.status = TransactionStatus.SUCCESS
+                ext_id = str(data.get("id") or "").strip()
+                if ext_id:
+                    tx.external_reference = ext_id
+                db.commit()
+                _maybe_reward_first_deposit(
+                    db,
+                    user=user,
+                    reference=tx.reference,
+                    amount=Decimal(tx.amount),
+                    status=TransactionStatus.SUCCESS,
+                )
+                return {"status": "success"}
+        except PaystackError:
+            pass
+        except Exception:
+            # Network/timeout error reaching Paystack: keep PENDING so reconciler verifies safely
+            db.rollback()
+            return {"status": "pending"}
+
         tx.status = TransactionStatus.FAILED
         tx.failure_reason = "Cancelled by user before completion"
         db.commit()

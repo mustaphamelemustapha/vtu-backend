@@ -452,6 +452,137 @@ def reconcile_pending_bills_once(limit: int = 50) -> dict[str, int]:
     }
 
 
+def reconcile_pending_wallet_fund_once(limit: int = 50) -> dict[str, int]:
+    """Verify pending Paystack/OPay checkout deposits (FUND_*) against Paystack.
+
+    - If Paystack confirms 'success': credit wallet idempotently and mark SUCCESS.
+    - If Paystack confirms 'failed'/'abandoned'/'reversed' or checkout expired (>30m): mark FAILED.
+    - If Paystack is unreachable: leave PENDING so we never fail a paid deposit.
+    """
+    from app.services.paystack import PaystackError, verify_paystack_transaction
+
+    db: Session = SessionLocal()
+    processed = 0
+    moved_success = 0
+    moved_failed = 0
+    stayed_pending = 0
+    try:
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(minutes=2)
+        candidates = (
+            db.query(Transaction.id)
+            .filter(
+                Transaction.tx_type == TransactionType.WALLET_FUND,
+                Transaction.status == TransactionStatus.PENDING,
+                Transaction.reference.like("FUND_%"),
+                Transaction.created_at <= cutoff,
+            )
+            .order_by(Transaction.created_at.asc())
+            .limit(limit)
+            .all()
+        )
+        for (tx_id,) in candidates:
+            processed += 1
+            try:
+                tx = (
+                    db.query(Transaction)
+                    .filter(Transaction.id == tx_id)
+                    .with_for_update()
+                    .first()
+                )
+                if not tx or tx.status != TransactionStatus.PENDING:
+                    db.rollback()
+                    continue
+
+                created = tx.created_at if tx.created_at.tzinfo else tx.created_at.replace(tzinfo=timezone.utc)
+                age = now - created
+
+                try:
+                    resp = verify_paystack_transaction(tx.reference)
+                    data = resp.get("data") or {}
+                    ps_status = str(data.get("status") or "").strip().lower()
+                except PaystackError as exc:
+                    msg = str(exc).lower()
+                    # Paystack returns 404 / "transaction reference not found" when checkout was never completed
+                    if ("not found" in msg or "404" in msg) and age >= timedelta(minutes=10):
+                        tx.status = TransactionStatus.FAILED
+                        tx.failure_reason = "Checkout cancelled / not completed"
+                        db.commit()
+                        moved_failed += 1
+                    else:
+                        db.rollback()
+                        stayed_pending += 1
+                    continue
+                except Exception:
+                    db.rollback()
+                    stayed_pending += 1
+                    continue
+
+                if ps_status == "success":
+                    amount_kobo = data.get("amount")
+                    expected_kobo = int(Decimal(tx.amount) * 100)
+                    if amount_kobo is not None and int(amount_kobo) < expected_kobo:
+                        tx.status = TransactionStatus.FAILED
+                        tx.failure_reason = "Paid amount less than expected"
+                        db.commit()
+                        moved_failed += 1
+                        continue
+
+                    wallet = get_or_create_wallet(db, tx.user_id, commit=False)
+                    credit_wallet(
+                        db,
+                        wallet,
+                        Decimal(tx.amount),
+                        tx.reference,
+                        "Wallet funding via Paystack",
+                        commit=False,
+                    )
+                    tx.status = TransactionStatus.SUCCESS
+                    ext_id = str(data.get("id") or "").strip()
+                    if ext_id:
+                        tx.external_reference = ext_id
+                    db.commit()
+                    try:
+                        from app.api.v1.endpoints.wallet import _maybe_reward_first_deposit
+                        if tx.user:
+                            _maybe_reward_first_deposit(
+                                db,
+                                user=tx.user,
+                                reference=tx.reference,
+                                amount=Decimal(tx.amount),
+                                status=TransactionStatus.SUCCESS,
+                            )
+                    except Exception:
+                        pass
+                    moved_success += 1
+                elif ps_status in ("failed", "abandoned", "reversed"):
+                    tx.status = TransactionStatus.FAILED
+                    tx.failure_reason = f"Checkout {ps_status}"
+                    db.commit()
+                    moved_failed += 1
+                elif age >= timedelta(minutes=30):
+                    tx.status = TransactionStatus.FAILED
+                    tx.failure_reason = "Checkout expired / cancelled before completion"
+                    db.commit()
+                    moved_failed += 1
+                else:
+                    db.rollback()
+                    stayed_pending += 1
+            except Exception as exc:
+                db.rollback()
+                stayed_pending += 1
+                logger.warning("Pending wallet_fund reconcile exception for tx_id=%s: %s", tx_id, exc)
+    finally:
+        db.close()
+
+    return {
+        "processed": processed,
+        "success": moved_success,
+        "failed": moved_failed,
+        "stayed": stayed_pending,
+    }
+
+
 def _reconcile_loop() -> None:
     logger.info(
         "Pending data reconciliation worker started (interval=%ss, max_batch=%s).",
@@ -466,6 +597,9 @@ def _reconcile_loop() -> None:
             stats_bills = reconcile_pending_bills_once(limit=settings.pending_reconcile_batch_size)
             if stats_bills["processed"] > 0:
                 logger.info("Pending bills reconcile stats: %s", stats_bills)
+            stats_fund = reconcile_pending_wallet_fund_once(limit=settings.pending_reconcile_batch_size)
+            if stats_fund["processed"] > 0:
+                logger.info("Pending wallet_fund reconcile stats: %s", stats_fund)
             from app.services.monitoring import run_periodic_ops_checks
             run_periodic_ops_checks()
         except Exception as exc:
