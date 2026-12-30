@@ -50,12 +50,13 @@ def generate_billstack_virtual_account(
     payload = dict(base_payload)
     if id_number:
         clean_id = str(id_number).strip()
-        payload["bvn"] = clean_id
-        if id_type:
-            payload["idType"] = id_type
-            payload["idNumber"] = clean_id
-            if id_type.lower() == "nin":
-                payload["nin"] = clean_id
+        kind = (id_type or "bvn").strip().lower()
+        payload["idType"] = kind
+        payload["idNumber"] = clean_id
+        if kind == "nin":
+            payload["nin"] = clean_id
+        else:
+            payload["bvn"] = clean_id
 
     logger.info("Generating Billstack account for %s. Bank: %s, Ref: %s", email, bank, reference)
     with httpx.Client(timeout=20) as client:
