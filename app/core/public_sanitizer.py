@@ -81,7 +81,13 @@ _INTERNAL_ERROR_LEAK_RE = re.compile(
     r"(traceback|fatal:|file \"|http\s*[45]\d\d|status\s*[45]\d\d|api key is not configured|"
     r"not configured or inactive|provider reported failure|provider routing failed|"
     r"non-json|invalid json|remote protocol|connecterror|readerror|base_price|cost_price|"
-    r"provider_plan_id|provider_raw|sqlalchemy|psycopg)",
+    r"provider_plan_id|provider_raw|sqlalchemy|psycopg|"
+    r"insufficient\s*(?:wallet\s*)?balance|insufficient[\s_-]*(?:fund|funds|credit|airtime|money)|"
+    r"wallet\s*balance\s*(?:is\s*)?(?:low|not\s*enough|insufficient|empty)|"
+    r"current\s*balance\s*is|add\s*funds\s*to|not\s*enough\s*(?:to\s*purchase|balance|funds)|"
+    r"invalid\s*(?:developer\s*)?(?:api\s*key|token|credentials)|account\s*suspended|"
+    r"pin\s*field\s*is\s*required|ip\s*(?:not\s*)?(?:whitelisted|allowed)|"
+    r"no\s*healthy\s*upstream|active\s*sim\s*to\s*dispense|unauthenticated|unauthorized|forbidden)",
     re.IGNORECASE,
 )
 _WS_RE = re.compile(r"\s+")
