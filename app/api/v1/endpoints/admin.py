@@ -3019,6 +3019,59 @@ def revoke_referral(
     return {"status": "ok", "message": "Referral successfully revoked and connection cleared."}
 
 
+def _sum_api_data_gb_by_user(db: Session, user_ids: list[int]) -> dict[int, float]:
+    """Sum delivered data volume (GB) strictly from SUCCESS API DATA transactions (reference LIKE 'DEV_%')."""
+    if not user_ids:
+        return {}
+    from app.services.commissions import parse_size_gb
+    from app.models.data_plan import DataPlan
+
+    api_data_txs = (
+        db.query(
+            Transaction.user_id,
+            Transaction.data_plan_code,
+            Transaction.external_reference,
+            Transaction.provider_plan_id,
+        )
+        .filter(
+            Transaction.user_id.in_(user_ids),
+            Transaction.reference.like("DEV_%"),
+            or_(
+                Transaction.tx_type == TransactionType.DATA,
+                Transaction.tx_type.in_(["DATA", "data"]),
+            ),
+            Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]),
+            Transaction.amount > 0,
+        )
+        .all()
+    )
+
+    plan_gb_cache: dict[str, float] = {}
+    totals: dict[int, float] = {uid: 0.0 for uid in user_ids}
+    for tx_uid, data_plan_code, external_ref, provider_plan_id in api_data_txs:
+        gb = 0.0
+        for val in (data_plan_code, external_ref, provider_plan_id):
+            if val:
+                parsed = parse_size_gb(val)
+                if parsed > 0:
+                    gb = parsed
+                    break
+        if gb <= 0.0 and data_plan_code:
+            code = str(data_plan_code).strip()
+            if code in plan_gb_cache:
+                gb = plan_gb_cache[code]
+            else:
+                dp = db.query(DataPlan).filter(DataPlan.plan_code == code).first()
+                if not dp and ":" in code:
+                    suffix = code.split(":")[-1]
+                    dp = db.query(DataPlan).filter(DataPlan.provider_plan_id == suffix).first()
+                if dp:
+                    gb = parse_size_gb(dp.plan_name) or parse_size_gb(dp.data_size) or 0.0
+                plan_gb_cache[code] = gb
+        totals[tx_uid] = totals.get(tx_uid, 0.0) + gb
+    return totals
+
+
 @router.get("/developers", response_model=AdminDevelopersResponse)
 def list_admin_developers(
     q: Optional[str] = None,
@@ -3033,15 +3086,13 @@ def list_admin_developers(
     List all API developers/resellers who vend data or use the platform API,
     with their sales volume, data GB delivered, wallet balance, and API credentials.
     """
-    from app.services.commissions import get_user_total_data_gb
     from app.models.wallet import Wallet
 
     # Strictly identify authorized developers who are permitted to vend data
     is_approved_dev = or_(
         User.is_developer == True,
         User.developer_status == "approved",
-        User.role == UserRole.DEVELOPER,
-        User.role == "developer"
+        User.role == UserRole.RESELLER,
     )
 
     st = (status or "all").lower().strip()
@@ -3092,7 +3143,7 @@ def list_admin_developers(
         for w in wallets:
             wallets_map[w.user_id] = float(w.balance or 0.0)
 
-    # Pre-fetch transaction stats for these users
+    # Pre-fetch transaction stats strictly for API-originated orders (DEV_%)
     tx_stats_map = {}
     if user_ids:
         rows = (
@@ -3105,10 +3156,8 @@ def list_admin_developers(
             )
             .filter(
                 Transaction.user_id.in_(user_ids),
-                or_(
-                    Transaction.tx_type == TransactionType.DATA,
-                    Transaction.tx_type.in_(["DATA", "data"])
-                )
+                Transaction.reference.like("DEV_%"),
+                Transaction.tx_type.notin_([TransactionType.WALLET_FUND, TransactionType.WALLET_TRANSFER]),
             )
             .group_by(Transaction.user_id)
             .all()
@@ -3120,6 +3169,8 @@ def list_admin_developers(
                 "total_spent": float(r.total_spent or 0.0),
                 "last_tx": r.last_tx
             }
+
+    api_gb_map = _sum_api_data_gb_by_user(db, user_ids)
 
     # Pre-fetch last API log timestamp
     api_log_map = {}
@@ -3146,7 +3197,7 @@ def list_admin_developers(
         candidates = [c for c in [t_stat["last_tx"], last_log, u.updated_at] if c is not None]
         last_act = max(candidates) if candidates else None
 
-        total_gb = get_user_total_data_gb(db, u.id)
+        total_gb = api_gb_map.get(u.id, 0.0)
 
         items.append(
             DeveloperListItem(
@@ -3177,8 +3228,7 @@ def list_admin_developers(
         or_(
             User.is_developer == True,
             User.developer_status.in_(["approved", "applied", "suspended"]),
-            User.role == UserRole.DEVELOPER,
-            User.role == "developer"
+            User.role == UserRole.RESELLER,
         )
     )
     if brand and brand != "all":
@@ -3188,7 +3238,7 @@ def list_admin_developers(
 
     active_dev_users = [
         d for d in all_dev_users
-        if (d.is_developer or d.developer_status == "approved" or str(getattr(d, "role", "")).lower() == "developer")
+        if (d.is_developer or d.developer_status == "approved" or d.role == UserRole.RESELLER)
         and d.developer_status != "suspended"
         and d.is_active
     ]
@@ -3211,25 +3261,16 @@ def list_admin_developers(
             db.query(func.coalesce(func.sum(Transaction.amount), 0))
             .filter(
                 Transaction.user_id.in_(all_dev_ids),
-                or_(
-                    Transaction.tx_type == TransactionType.DATA,
-                    Transaction.tx_type.in_(["DATA", "data"])
-                ),
-                Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"])
+                Transaction.reference.like("DEV_%"),
+                Transaction.tx_type.notin_([TransactionType.WALLET_FUND, TransactionType.WALLET_TRANSFER]),
+                Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]),
             )
             .scalar()
         )
         total_vol_spent = float(vol or 0.0)
 
-        from app.models.agent import AgentStat
-        agent_stat_sum = (
-            db.query(func.coalesce(func.sum(AgentStat.total_data_mb), 0))
-            .filter(AgentStat.agent_id.in_(all_dev_ids))
-            .scalar()
-        )
-        total_gb_all = round(float(agent_stat_sum or 0.0) / 1024.0, 2)
-        if total_gb_all == 0.0 and items:
-            total_gb_all = round(sum(it.total_api_data_gb for it in items), 2)
+        all_gb_map = _sum_api_data_gb_by_user(db, all_dev_ids)
+        total_gb_all = round(sum(all_gb_map.values()), 2)
 
         reqs = db.query(func.count(ApiLog.id)).filter(ApiLog.user_id.in_(all_dev_ids)).scalar()
         total_api_requests = int(reqs or 0)
