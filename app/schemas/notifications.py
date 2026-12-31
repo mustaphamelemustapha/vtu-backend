@@ -55,3 +55,17 @@ class PushNotificationSend(BaseModel):
     message: str = Field(..., min_length=6, max_length=2000)
     image_url: Optional[str] = Field(default=None, max_length=500)
     target_brand: Optional[str] = Field(default=None, max_length=32)
+
+
+class PushNotificationHistoryOut(BaseModel):
+    id: int
+    title: str
+    message: str
+    image_url: Optional[str] = None
+    target_brand: str = "meledata"
+    recipients_count: int = 0
+    sent_by_email: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+    class Config:
+        orm_mode = True

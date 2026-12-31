@@ -16,12 +16,14 @@ from app.dependencies import get_current_user, require_admin
 from app.models import (
     AnnouncementLevel,
     BroadcastAnnouncement,
+    PushNotificationHistory,
     User,
 )
 from app.schemas.notifications import (
     BroadcastAnnouncementCreate,
     BroadcastAnnouncementOut,
     BroadcastAnnouncementUpdate,
+    PushNotificationHistoryOut,
     PushNotificationSend,
 )
 
@@ -52,6 +54,16 @@ def _ensure_table(db: Session) -> bool:
         return True
     try:
         BroadcastAnnouncement.__table__.create(bind=db.get_bind(), checkfirst=True)
+        return True
+    except Exception:
+        return False
+
+
+def _ensure_push_history_table(db: Session) -> bool:
+    try:
+        if inspect(db.get_bind()).has_table("push_notification_history"):
+            return True
+        PushNotificationHistory.__table__.create(bind=db.get_bind(), checkfirst=True)
         return True
     except Exception:
         return False
@@ -466,12 +478,67 @@ def admin_send_push_only(
         import logging
         logging.getLogger(__name__).warning("Failed to send push notification: %s", push_exc)
         raise HTTPException(status_code=500, detail=f"Push error: {push_exc}")
-        
+
+    recipients_count = len(tokens) if 'tokens' in locals() else 0
+    saved_item = None
+    try:
+        if _ensure_push_history_table(db):
+            item = PushNotificationHistory(
+                title=payload.title.strip(),
+                message=payload.message.strip(),
+                image_url=payload.image_url.strip() if payload.image_url else None,
+                target_brand=target_brand,
+                recipients_count=recipients_count,
+                sent_by_email=admin.email,
+            )
+            db.add(item)
+            db.commit()
+            db.refresh(item)
+            saved_item = item
+    except Exception:
+        db.rollback()
+
     return {
-        "status": "success", 
+        "status": "success",
         "message": f"Push notification dispatched successfully to {target_brand} audience",
         "target_brand": target_brand,
-        "device_recipients_count": len(tokens) if 'tokens' in locals() else 0
+        "device_recipients_count": recipients_count,
+        "history_id": saved_item.id if saved_item else None,
     }
+
+
+@router.get("/broadcast/admin/push-history", response_model=list[PushNotificationHistoryOut])
+def admin_list_push_history(
+    limit: int = 20,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _ = admin
+    if not _ensure_push_history_table(db):
+        return []
+    safe_limit = max(1, min(limit, 50))
+    return (
+        db.query(PushNotificationHistory)
+        .order_by(PushNotificationHistory.id.desc())
+        .limit(safe_limit)
+        .all()
+    )
+
+
+@router.delete("/broadcast/admin/push-history/{history_id}")
+def admin_delete_push_history(
+    history_id: int,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _ = admin
+    if not _ensure_push_history_table(db):
+        raise HTTPException(status_code=404, detail="Not found")
+    row = db.query(PushNotificationHistory).filter(PushNotificationHistory.id == history_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Push history item not found")
+    db.delete(row)
+    db.commit()
+    return {"status": "deleted", "id": history_id}
 
 

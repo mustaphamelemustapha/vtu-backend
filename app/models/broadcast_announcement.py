@@ -45,3 +45,15 @@ Index(
     BroadcastAnnouncement.starts_at,
     BroadcastAnnouncement.ends_at,
 )
+
+
+class PushNotificationHistory(Base, TimestampMixin):
+    __tablename__ = "push_notification_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String(120), nullable=False)
+    message = Column(Text, nullable=False)
+    image_url = Column(String(500), nullable=True)
+    target_brand = Column(String(32), nullable=False, default="meledata", index=True)
+    recipients_count = Column(Integer, nullable=False, default=0)
+    sent_by_email = Column(String(255), nullable=True)

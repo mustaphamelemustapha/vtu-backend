@@ -5,7 +5,7 @@ from app.models.wallet_ledger import WalletLedger, LedgerType
 from app.models.transaction import Transaction, TransactionStatus, TransactionType
 from app.models.service_transaction import ServiceTransaction
 from app.models.transaction_dispute import TransactionDispute, DisputeStatus
-from app.models.broadcast_announcement import BroadcastAnnouncement, AnnouncementLevel
+from app.models.broadcast_announcement import BroadcastAnnouncement, AnnouncementLevel, PushNotificationHistory
 from app.models.data_plan import DataPlan
 from app.models.pricing_rule import PricingRule, PricingRole, MarginType
 from app.models.api_log import ApiLog
@@ -38,6 +38,7 @@ __all__ = [
     "DisputeStatus",
     "BroadcastAnnouncement",
     "AnnouncementLevel",
+    "PushNotificationHistory",
     "DataPlan",
     "PricingRule",
     "PricingRole",
