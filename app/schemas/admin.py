@@ -361,6 +361,7 @@ class DeveloperListItem(BaseModel):
     successful_api_orders: int
     total_api_spent: float
     total_api_data_gb: float
+    last_api_order_at: Optional[datetime] = None
     last_api_activity: Optional[datetime] = None
     created_at: Optional[datetime] = None
 

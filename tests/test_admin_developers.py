@@ -135,6 +135,22 @@ def test_admin_developers_endpoint_aggregates_only_api_orders_and_preserves_keys
         assert item["successful_api_orders"] == 1
         assert item["total_api_spent"] == 270.0
         assert item["total_api_data_gb"] == 1.0
+        assert item["last_api_order_at"] is not None
+
+        # Verify activity filter & sort params
+        resp_zero = client.get(
+            "/api/v1/admin/developers?activity=zero_orders&sort_by=wallet_desc",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp_zero.status_code == 200
+        assert resp_zero.json()["items"] == []
+
+        resp_funded = client.get(
+            "/api/v1/admin/developers?activity=funded&sort_by=api_orders_desc",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp_funded.status_code == 200
+        assert len(resp_funded.json()["items"]) == 1
     finally:
         app.dependency_overrides.clear()
         db.close()

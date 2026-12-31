@@ -3077,6 +3077,8 @@ def list_admin_developers(
     q: Optional[str] = None,
     status: Optional[str] = "all",
     brand: Optional[str] = "all",
+    sort_by: Optional[str] = "api_spend_desc",
+    activity: Optional[str] = "all",
     page: int = 1,
     page_size: int = 50,
     admin: User = Depends(require_admin),
@@ -3086,6 +3088,7 @@ def list_admin_developers(
     List all API developers/resellers who vend data or use the platform API,
     with their sales volume, data GB delivered, wallet balance, and API credentials.
     """
+    from datetime import datetime, timedelta, timezone
     from app.models.wallet import Wallet
 
     # Strictly identify authorized developers who are permitted to vend data
@@ -3124,15 +3127,7 @@ def list_admin_developers(
         ))
 
     base_query = db.query(User).filter(*conds)
-    total = base_query.count()
-
-    users = (
-        base_query
-        .order_by(User.updated_at.desc(), User.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    users = base_query.order_by(User.updated_at.desc(), User.id.desc()).all()
 
     user_ids = [u.id for u in users]
 
@@ -3152,7 +3147,8 @@ def list_admin_developers(
                 func.count(Transaction.id).label("total_orders"),
                 func.coalesce(func.sum(case((Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]), 1), else_=0)), 0).label("success_orders"),
                 func.coalesce(func.sum(case((Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]), Transaction.amount), else_=0)), 0).label("total_spent"),
-                func.max(Transaction.created_at).label("last_tx")
+                func.max(Transaction.created_at).label("last_tx"),
+                func.max(case((Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]), Transaction.created_at), else_=None)).label("last_api_order_at"),
             )
             .filter(
                 Transaction.user_id.in_(user_ids),
@@ -3167,7 +3163,8 @@ def list_admin_developers(
                 "total_orders": int(r.total_orders or 0),
                 "success_orders": int(r.success_orders or 0),
                 "total_spent": float(r.total_spent or 0.0),
-                "last_tx": r.last_tx
+                "last_tx": r.last_tx,
+                "last_api_order_at": r.last_api_order_at,
             }
 
     api_gb_map = _sum_api_data_gb_by_user(db, user_ids)
@@ -3191,7 +3188,8 @@ def list_admin_developers(
             "total_orders": 0,
             "success_orders": 0,
             "total_spent": 0.0,
-            "last_tx": None
+            "last_tx": None,
+            "last_api_order_at": None,
         })
         last_log = api_log_map.get(u.id)
         candidates = [c for c in [t_stat["last_tx"], last_log, u.updated_at] if c is not None]
@@ -3218,10 +3216,54 @@ def list_admin_developers(
                 successful_api_orders=t_stat["success_orders"],
                 total_api_spent=t_stat["total_spent"],
                 total_api_data_gb=round(total_gb, 2),
+                last_api_order_at=t_stat.get("last_api_order_at"),
                 last_api_activity=last_act,
                 created_at=u.created_at,
             )
         )
+
+    # Apply activity filter
+    act = (activity or "all").lower().strip()
+    if act == "active":
+        items = [it for it in items if it.total_api_orders > 0]
+    elif act == "zero_orders":
+        items = [it for it in items if it.total_api_orders == 0]
+    elif act == "funded":
+        items = [it for it in items if it.wallet_balance > 0]
+    elif act == "dormant_14d":
+        dormant_cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+        dormant_items = []
+        for it in items:
+            if it.total_api_orders > 0 and it.last_api_order_at is not None:
+                dt = it.last_api_order_at if it.last_api_order_at.tzinfo else it.last_api_order_at.replace(tzinfo=timezone.utc)
+                if dt < dormant_cutoff:
+                    dormant_items.append(it)
+        items = dormant_items
+
+    # Apply sort
+    sb = (sort_by or "api_spend_desc").lower().strip()
+    if sb == "api_orders_desc":
+        items.sort(key=lambda it: (it.total_api_orders, it.total_api_spent), reverse=True)
+    elif sb == "api_gb_desc":
+        items.sort(key=lambda it: (it.total_api_data_gb, it.total_api_spent), reverse=True)
+    elif sb == "wallet_desc":
+        items.sort(key=lambda it: (it.wallet_balance, it.total_api_spent), reverse=True)
+    elif sb == "last_order_desc":
+        items.sort(
+            key=lambda it: (
+                it.last_api_order_at.replace(tzinfo=timezone.utc).timestamp()
+                if it.last_api_order_at
+                else 0.0
+            ),
+            reverse=True,
+        )
+    else:
+        # Default: api_spend_desc
+        items.sort(key=lambda it: (it.total_api_spent, it.total_api_orders), reverse=True)
+
+    total = len(items)
+    start_idx = max(0, (page - 1) * page_size)
+    items = items[start_idx : start_idx + page_size]
 
     # Summary metrics across all legitimate developer accounts (approved, applied, suspended)
     all_devs_query = db.query(User).filter(
