@@ -28,7 +28,7 @@ def test_admin_developers_endpoint_aggregates_only_api_orders_and_preserves_keys
             referral_code="ADM001",
         )
         reseller = User(
-            email="michael@example.com",
+            email="michael@realreseller.ng",
             full_name="Wellborn Michael",
             hashed_password="x",
             role=UserRole.AGENT,
@@ -40,10 +40,24 @@ def test_admin_developers_endpoint_aggregates_only_api_orders_and_preserves_keys
             api_public_key="mele_pub_live_12345",
             api_secret_key_hash="hash_12345",
         )
-        db.add_all([admin, reseller])
+        internal_test_user = User(
+            email="test@example.com",
+            full_name="Internal Test User",
+            hashed_password="x",
+            role=UserRole.ADMIN,
+            is_active=True,
+            is_verified=True,
+            referral_code="ADM002",
+            is_developer=True,
+            developer_status="approved",
+            api_public_key="mele_pub_test_999",
+            api_secret_key_hash="hash_999",
+        )
+        db.add_all([admin, reseller, internal_test_user])
         db.commit()
         db.refresh(admin)
         db.refresh(reseller)
+        db.refresh(internal_test_user)
 
         db.add(Wallet(user_id=reseller.id, balance=Decimal("500.00")))
         db.add(
@@ -105,6 +119,30 @@ def test_admin_developers_endpoint_aggregates_only_api_orders_and_preserves_keys
                 success=1,
             )
         )
+        # Sandbox API purchase on real reseller (must NOT be counted when exclude_internal=True)
+        db.add(
+            Transaction(
+                user_id=reseller.id,
+                reference=f"DEV_{reseller.id}_SANDBOX1",
+                amount=Decimal("999.00"),
+                status=TransactionStatus.SUCCESS,
+                tx_type=TransactionType.DATA,
+                data_plan_code="smeplug:mtn:1gb",
+                provider="sandbox",
+                provider_plan_id="sandbox_test",
+            )
+        )
+        # Internal admin/test user API order (must NOT be counted when exclude_internal=True)
+        db.add(
+            Transaction(
+                user_id=internal_test_user.id,
+                reference=f"DEV_{internal_test_user.id}_INT1",
+                amount=Decimal("500.00"),
+                status=TransactionStatus.SUCCESS,
+                tx_type=TransactionType.DATA,
+                data_plan_code="smeplug:mtn:1gb",
+            )
+        )
         db.commit()
 
         def override_get_db():
@@ -151,6 +189,15 @@ def test_admin_developers_endpoint_aggregates_only_api_orders_and_preserves_keys
         )
         assert resp_funded.status_code == 200
         assert len(resp_funded.json()["items"]) == 1
+
+        # Verify exclude_internal=false includes internal/admin account & sandbox tx
+        resp_all = client.get(
+            "/api/v1/admin/developers?exclude_internal=false",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp_all.status_code == 200
+        assert resp_all.json()["summary"]["total_developers"] == 2
+        assert resp_all.json()["summary"]["total_api_volume_spent"] == 1769.0
     finally:
         app.dependency_overrides.clear()
         db.close()

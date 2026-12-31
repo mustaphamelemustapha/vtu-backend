@@ -3019,32 +3019,40 @@ def revoke_referral(
     return {"status": "ok", "message": "Referral successfully revoked and connection cleared."}
 
 
-def _sum_api_data_gb_by_user(db: Session, user_ids: list[int]) -> dict[int, float]:
+def _sum_api_data_gb_by_user(
+    db: Session,
+    user_ids: list[int],
+    *,
+    exclude_internal: bool = True,
+) -> dict[int, float]:
     """Sum delivered data volume (GB) strictly from SUCCESS API DATA transactions (reference LIKE 'DEV_%')."""
     if not user_ids:
         return {}
     from app.services.commissions import parse_size_gb
     from app.models.data_plan import DataPlan
 
-    api_data_txs = (
-        db.query(
-            Transaction.user_id,
-            Transaction.data_plan_code,
-            Transaction.external_reference,
-            Transaction.provider_plan_id,
-        )
-        .filter(
-            Transaction.user_id.in_(user_ids),
-            Transaction.reference.like("DEV_%"),
-            or_(
-                Transaction.tx_type == TransactionType.DATA,
-                Transaction.tx_type.in_(["DATA", "data"]),
-            ),
-            Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]),
-            Transaction.amount > 0,
-        )
-        .all()
+    query = db.query(
+        Transaction.user_id,
+        Transaction.data_plan_code,
+        Transaction.external_reference,
+        Transaction.provider_plan_id,
+    ).filter(
+        Transaction.user_id.in_(user_ids),
+        Transaction.reference.like("DEV_%"),
+        or_(
+            Transaction.tx_type == TransactionType.DATA,
+            Transaction.tx_type.in_(["DATA", "data"]),
+        ),
+        Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]),
+        Transaction.amount > 0,
     )
+    if exclude_internal:
+        query = query.filter(
+            ~func.lower(func.coalesce(Transaction.provider, "")).startswith("sandbox"),
+            func.lower(func.coalesce(Transaction.provider, "")).notin_(["mock", "test"]),
+            func.lower(func.coalesce(Transaction.provider_plan_id, "")) != "sandbox_test",
+        )
+    api_data_txs = query.all()
 
     plan_gb_cache: dict[str, float] = {}
     totals: dict[int, float] = {uid: 0.0 for uid in user_ids}
@@ -3079,6 +3087,7 @@ def list_admin_developers(
     brand: Optional[str] = "all",
     sort_by: Optional[str] = "api_spend_desc",
     activity: Optional[str] = "all",
+    exclude_internal: bool = True,
     page: int = 1,
     page_size: int = 50,
     admin: User = Depends(require_admin),
@@ -3088,8 +3097,15 @@ def list_admin_developers(
     List all API developers/resellers who vend data or use the platform API,
     with their sales volume, data GB delivered, wallet balance, and API credentials.
     """
+    import os
     from datetime import datetime, timedelta, timezone
     from app.models.wallet import Wallet
+
+    internal_emails = [
+        e.strip().lower()
+        for e in (os.getenv("INTERNAL_TEST_EMAILS") or "").split(",")
+        if e.strip()
+    ]
 
     # Strictly identify authorized developers who are permitted to vend data
     is_approved_dev = or_(
@@ -3126,6 +3142,12 @@ def list_admin_developers(
             User.api_public_key.ilike(term)
         ))
 
+    if exclude_internal:
+        conds.append(User.role != UserRole.ADMIN)
+        conds.append(~func.lower(User.email).like("%@example.com"))
+        if internal_emails:
+            conds.append(~func.lower(User.email).in_(internal_emails))
+
     base_query = db.query(User).filter(*conds)
     users = base_query.order_by(User.updated_at.desc(), User.id.desc()).all()
 
@@ -3141,6 +3163,17 @@ def list_admin_developers(
     # Pre-fetch transaction stats strictly for API-originated orders (DEV_%)
     tx_stats_map = {}
     if user_ids:
+        tx_filters = [
+            Transaction.user_id.in_(user_ids),
+            Transaction.reference.like("DEV_%"),
+            Transaction.tx_type.notin_([TransactionType.WALLET_FUND, TransactionType.WALLET_TRANSFER]),
+        ]
+        if exclude_internal:
+            tx_filters.extend([
+                ~func.lower(func.coalesce(Transaction.provider, "")).startswith("sandbox"),
+                func.lower(func.coalesce(Transaction.provider, "")).notin_(["mock", "test"]),
+                func.lower(func.coalesce(Transaction.provider_plan_id, "")) != "sandbox_test",
+            ])
         rows = (
             db.query(
                 Transaction.user_id,
@@ -3150,11 +3183,7 @@ def list_admin_developers(
                 func.max(Transaction.created_at).label("last_tx"),
                 func.max(case((Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]), Transaction.created_at), else_=None)).label("last_api_order_at"),
             )
-            .filter(
-                Transaction.user_id.in_(user_ids),
-                Transaction.reference.like("DEV_%"),
-                Transaction.tx_type.notin_([TransactionType.WALLET_FUND, TransactionType.WALLET_TRANSFER]),
-            )
+            .filter(*tx_filters)
             .group_by(Transaction.user_id)
             .all()
         )
@@ -3167,7 +3196,7 @@ def list_admin_developers(
                 "last_api_order_at": r.last_api_order_at,
             }
 
-    api_gb_map = _sum_api_data_gb_by_user(db, user_ids)
+    api_gb_map = _sum_api_data_gb_by_user(db, user_ids, exclude_internal=exclude_internal)
 
     # Pre-fetch last API log timestamp
     api_log_map = {}
@@ -3273,6 +3302,13 @@ def list_admin_developers(
             User.role == UserRole.RESELLER,
         )
     )
+    if exclude_internal:
+        all_devs_query = all_devs_query.filter(
+            User.role != UserRole.ADMIN,
+            ~func.lower(User.email).like("%@example.com"),
+        )
+        if internal_emails:
+            all_devs_query = all_devs_query.filter(~func.lower(User.email).in_(internal_emails))
     if brand and brand != "all":
         all_devs_query = all_devs_query.filter(User.brand == brand)
 
@@ -3299,19 +3335,26 @@ def list_admin_developers(
     total_api_requests = 0
 
     if all_dev_ids:
+        vol_filters = [
+            Transaction.user_id.in_(all_dev_ids),
+            Transaction.reference.like("DEV_%"),
+            Transaction.tx_type.notin_([TransactionType.WALLET_FUND, TransactionType.WALLET_TRANSFER]),
+            Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]),
+        ]
+        if exclude_internal:
+            vol_filters.extend([
+                ~func.lower(func.coalesce(Transaction.provider, "")).startswith("sandbox"),
+                func.lower(func.coalesce(Transaction.provider, "")).notin_(["mock", "test"]),
+                func.lower(func.coalesce(Transaction.provider_plan_id, "")) != "sandbox_test",
+            ])
         vol = (
             db.query(func.coalesce(func.sum(Transaction.amount), 0))
-            .filter(
-                Transaction.user_id.in_(all_dev_ids),
-                Transaction.reference.like("DEV_%"),
-                Transaction.tx_type.notin_([TransactionType.WALLET_FUND, TransactionType.WALLET_TRANSFER]),
-                Transaction.status.in_([TransactionStatus.SUCCESS, "SUCCESS", "success"]),
-            )
+            .filter(*vol_filters)
             .scalar()
         )
         total_vol_spent = float(vol or 0.0)
 
-        all_gb_map = _sum_api_data_gb_by_user(db, all_dev_ids)
+        all_gb_map = _sum_api_data_gb_by_user(db, all_dev_ids, exclude_internal=exclude_internal)
         total_gb_all = round(sum(all_gb_map.values()), 2)
 
         reqs = db.query(func.count(ApiLog.id)).filter(ApiLog.user_id.in_(all_dev_ids)).scalar()
