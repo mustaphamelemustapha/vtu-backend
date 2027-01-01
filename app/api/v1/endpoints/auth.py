@@ -445,6 +445,15 @@ def delete_me(
     return Message(message="Account deleted successfully")
 
 
+def _optimize_advert_url(url: str) -> str:
+    if "res.cloudinary.com/" in url and "/image/upload/" in url:
+        prefix, rest = url.split("/image/upload/", 1)
+        first_seg = rest.split("/", 1)[0] if rest else ""
+        if first_seg and not (first_seg.startswith("f_") or first_seg.startswith("q_") or first_seg.startswith("w_") or first_seg.startswith("c_")):
+            return f"{prefix}/image/upload/f_auto,q_auto:good,w_1200,c_limit/{rest}"
+    return url
+
+
 def _parse_home_adverts(raw_json: str | None) -> list:
     if not raw_json:
         return []
@@ -461,7 +470,7 @@ def _parse_home_adverts(raw_json: str | None) -> list:
                     continue
                 result.append({
                     "id": str(item.get("id") or f"adv_{idx}"),
-                    "imageUrl": img,
+                    "imageUrl": _optimize_advert_url(img),
                     "actionUrl": str(item.get("action_url") or item.get("actionUrl") or "").strip(),
                     "title": "",
                 })

@@ -166,8 +166,13 @@ def upload_home_advert_image(
                 folder="vtu/home_adverts",
                 public_id=f"advert_{uuid.uuid4().hex}",
                 resource_type="image",
+                transformation=[{"width": 1200, "crop": "limit", "quality": "auto:good", "fetch_format": "auto"}],
             )
-            return {"image_url": res.get("secure_url")}
+            secure_url = str(res.get("secure_url") or "")
+            if "/image/upload/" in secure_url:
+                p, r = secure_url.split("/image/upload/", 1)
+                secure_url = f"{p}/image/upload/f_auto,q_auto:good,w_1200,c_limit/{r}"
+            return {"image_url": secure_url}
         except Exception:
             raise HTTPException(status_code=500, detail="Failed to upload advert image to cloud storage.")
     os.makedirs(os.path.join("uploads", "home_adverts"), exist_ok=True)
