@@ -53,8 +53,6 @@ class RegisterRequest(BaseModel):
         clean = " ".join(str(v or "").split())
         if len(clean) < 2 or len(clean) > 255:
             raise ValueError("Full name must be between 2 and 255 characters")
-        if clean.lower() in {"submit", "test", "admin", "user", "none", "null", "n/a", "na"}:
-            raise ValueError("Please enter your real full name")
         return clean
 
     @validator("state", pre=True, always=True)
